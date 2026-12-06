@@ -275,7 +275,8 @@ class NullVpnService : VpnService() {
                     if (failCount >= 4 && lastConfig != null) {
                         failCount = 0
                         updateNotif("Reconnecting")
-                        restartVpn()
+                        scope.launch { restartVpn() }
+                        break
                     }
                 } catch (_: Exception) {}
                 delay(2000)
