@@ -507,7 +507,6 @@ class AppState(val ctx: Context) {
     fun showError(msg: String) {
         errMsg = msg
         errUntil = System.currentTimeMillis() + 12000L
-        android.util.Log.e("NullVpn", "showError: $msg")
         try {
             android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
         } catch (_: Exception) {}

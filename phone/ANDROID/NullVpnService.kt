@@ -1,10 +1,10 @@
-﻿package com.nullvpn.app
+package com.nullvpn.app
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NullVpnService : VpnService() {
 
@@ -41,13 +42,18 @@ class NullVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var core: CoreController? = null
-    private var tunProc: Process? = null
     private var pfd: ParcelFileDescriptor? = null
     private var tickJob: Job? = null
     private var downBase = 0L
     private var upBase = 0L
     private var haveBase = false
     private var lastSample = 0L
+    private var lastConfig: String? = null
+    private var lastSplitEnabled = false
+    private var lastSplitApps: Set<String> = emptySet()
+    private val restarting = AtomicBoolean(false)
+    private var failCount = 0
+    @Volatile private var envReady = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -59,7 +65,10 @@ class NullVpnService : VpnService() {
                 val config = intent.getStringExtra(EXTRA_CONFIG) ?: return START_NOT_STICKY
                 val splitEnabled = intent.getBooleanExtra(EXTRA_SPLIT_ENABLED, false)
                 val splitApps = (intent.getStringExtra(EXTRA_SPLIT_APPS) ?: "").split(",").filter { it.isNotBlank() }.toSet()
-                scope.launch { startVpn(config, splitEnabled, splitApps) }
+                lastConfig = config
+                lastSplitEnabled = splitEnabled
+                lastSplitApps = splitApps
+                scope.launch { startVpn(config, splitEnabled, splitApps, true) }
                 return START_STICKY
             }
             else -> return START_NOT_STICKY
@@ -77,13 +86,18 @@ class NullVpnService : VpnService() {
         super.onRevoke()
     }
 
+    override fun onDefaultNetworkChanged(network: Network?) {
+        if (running && lastConfig != null) {
+            scope.launch { restartVpn() }
+        }
+    }
+
     override fun onBind(intent: Intent?) = null
 
     private fun notify(msg: String) {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "VPN статус", NotificationManager.IMPORTANCE_LOW)
-            ch.description = "Статус VPN-подключения"
+            val ch = NotificationChannel(CHANNEL_ID, "VPN", NotificationManager.IMPORTANCE_LOW)
             ch.setShowBadge(false)
             ch.setSound(null, null)
             nm.createNotificationChannel(ch)
@@ -92,14 +106,14 @@ class NullVpnService : VpnService() {
         val stopPi = PendingIntent.getService(this, 1, Intent(this, NullVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle(if (running) "VPN подключен" else "VPN")
+            .setContentTitle("VPN")
             .setContentText(msg)
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(android.R.drawable.ic_media_pause, "Отключить", stopPi)
+            .addAction(android.R.drawable.ic_media_pause, "Stop", stopPi)
             .build()
         startForeground(NOTIF_ID, notif)
     }
@@ -110,30 +124,30 @@ class NullVpnService : VpnService() {
         val stopPi = PendingIntent.getService(this, 1, Intent(this, NullVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle(if (running) "VPN подключен" else "VPN")
+            .setContentTitle("VPN")
             .setContentText(msg)
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(android.R.drawable.ic_media_pause, "Отключить", stopPi)
+            .addAction(android.R.drawable.ic_media_pause, "Stop", stopPi)
             .build()
         nm.notify(NOTIF_ID, notif)
     }
 
-    private suspend fun startVpn(configJson: String, splitEnabled: Boolean, splitApps: Set<String>) {
-        stopVpnInternal(notifyStop = false)
+    private suspend fun startVpn(configJson: String, splitEnabled: Boolean, splitApps: Set<String>, showError: Boolean) {
+        stopVpnInternal()
         startError = null
         startedOk = false
-        notify("Подключение...")
+        notify("Connecting")
         try {
             prepareEnv()
 
             val cfg = JSONObject(configJson)
             val socksPort = ensureSocksInbound(cfg)
+            tuneConfig(cfg)
             val finalConfig = cfg.toString()
-            android.util.Log.i("NullVpn", "config: $finalConfig")
 
             val ctrl = Libv2ray.newCoreController(object : CoreCallbackHandler {
                 override fun startup(): Long = 0
@@ -143,8 +157,7 @@ class NullVpnService : VpnService() {
             try {
                 ctrl.startLoop(finalConfig, 0)
             } catch (e: Throwable) {
-                val detail = (e.message ?: e.javaClass.name) + (e.cause?.let { " | cause: ${it.message}" } ?: "")
-                android.util.Log.e("NullVpn", "startLoop failed: $detail", e)
+                val detail = (e.message ?: e.javaClass.name) + (e.cause?.let { " | ${it.message}" } ?: "")
                 throw RuntimeException(detail)
             }
             core = ctrl
@@ -155,12 +168,12 @@ class NullVpnService : VpnService() {
                 delay(200)
             }
             if (!ok) {
-                throw RuntimeException("Сервер не отвечает")
+                throw RuntimeException("No response")
             }
 
             val builder = Builder()
-                .setSession("NullVpn")
-                .setMtu(8500)
+                .setSession("VPN")
+                .setMtu(1400)
                 .addAddress("10.10.0.2", 24)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
@@ -172,15 +185,12 @@ class NullVpnService : VpnService() {
                     if (pkg == packageName) continue
                     try { builder.addAllowedApplication(pkg) } catch (_: Exception) {}
                 }
-
             } else {
-
                 try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
             }
-
             try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
 
-            val tun = builder.establish() ?: throw RuntimeException("Не удалось создать VPN")
+            val tun = builder.establish() ?: throw RuntimeException("Failed")
             pfd = tun
 
             val err = startTun2Socks(tun, socksPort)
@@ -188,26 +198,55 @@ class NullVpnService : VpnService() {
 
             running = true
             startedOk = true
+            failCount = 0
             connectedAt = System.currentTimeMillis()
             haveBase = false
             lastSample = connectedAt
             lastPing = -1
             startTicker()
-            updateNotif("Подключено")
+            updateNotif("Connected")
         } catch (e: Throwable) {
             val full = (e.message ?: e.javaClass.name)
-            android.util.Log.e("NullVpn", "startVpn failed: $full", e)
             startError = full
-            stopVpnInternal(notifyStop = false)
-            updateNotif(full.take(120))
-            stopSelf()
+            stopVpnInternal()
+            if (showError) {
+                updateNotif(full.take(120))
+                stopSelf()
+            }
+        }
+    }
+
+    private suspend fun restartVpn() {
+        val cfg = lastConfig ?: return
+        if (!restarting.compareAndSet(false, true)) return
+        try {
+            if (!running && startError != null) return
+            startVpn(cfg, lastSplitEnabled, lastSplitApps, false)
+        } finally {
+            restarting.set(false)
+        }
+    }
+
+    private fun tuneConfig(cfg: JSONObject) {
+        val outbounds = cfg.optJSONArray("outbounds") ?: return
+        for (i in 0 until outbounds.length()) {
+            val ob = outbounds.optJSONObject(i) ?: continue
+            val p = ob.optString("protocol")
+            if (p == "vless" || p == "vmess" || p == "trojan") {
+                val ss = ob.optJSONObject("streamSettings") ?: JSONObject().also { ob.put("streamSettings", it) }
+                val sock = ss.optJSONObject("sockopt") ?: JSONObject().also { ss.put("sockopt", it) }
+                if (!sock.has("tcpKeepAliveIdle")) sock.put("tcpKeepAliveIdle", 30)
+                if (!sock.has("tcpKeepAliveInterval")) sock.put("tcpKeepAliveInterval", 30)
+                if (!sock.has("tcpNoDelay")) sock.put("tcpNoDelay", true)
+            }
         }
     }
 
     private fun startTicker() {
         tickJob?.cancel()
         tickJob = scope.launch {
-            while (isActive && running) {
+            while (isActive) {
+                if (!running) break
                 try {
                     val s = readTunStats()
                     val now = System.currentTimeMillis()
@@ -221,23 +260,32 @@ class NullVpnService : VpnService() {
                             lastUp = (tx - upBase).coerceAtLeast(0)
                         }
                     }
-
-                    lastPing = pingInternet()
+                    val p = pingInternet()
+                    lastPing = p
+                    if (p > 0) {
+                        failCount = 0
+                    } else {
+                        failCount++
+                    }
                     val secs = (now - connectedAt) / 1000L
                     val timeStr = String.format("%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
-                    val pingStr = if (lastPing > 0) "${lastPing} мс" else "—"
+                    val pingStr = if (lastPing > 0) "${lastPing} ms" else "-"
                     val speedStr = formatSpeed()
-                    updateNotif("Время: $timeStr • Пинг: $pingStr • $speedStr")
+                    updateNotif("$timeStr  $pingStr  $speedStr")
+                    if (failCount >= 4 && lastConfig != null) {
+                        failCount = 0
+                        updateNotif("Reconnecting")
+                        restartVpn()
+                    }
                 } catch (_: Exception) {}
-                delay(1500)
+                delay(2000)
             }
         }
     }
 
     private fun formatSpeed(): String {
-
         val mb = lastDown / 1048576.0
-        return String.format(java.util.Locale.US, "↓ %.1f MB", mb)
+        return String.format(java.util.Locale.US, "%.1f MB", mb)
     }
 
     private fun readTunStats(): Pair<Long, Long>? {
@@ -259,14 +307,11 @@ class NullVpnService : VpnService() {
         } catch (_: Exception) { null }
     }
 
-    @Volatile private var envReady = false
-
     private fun isValidXudpKey(key: String): Boolean {
         return try {
             val bytes = android.util.Base64.decode(key, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
             bytes.size == 32
         } catch (_: Throwable) {
-
             try {
                 val bytes = android.util.Base64.decode(key, android.util.Base64.DEFAULT)
                 bytes.size == 32
@@ -293,11 +338,9 @@ class NullVpnService : VpnService() {
             pref.edit().putString("xudp_basekey_v2", key).apply()
         }
         try {
-
             Libv2ray.initCoreEnv(base, key)
             envReady = true
         } catch (e: Throwable) {
-
             try {
                 Libv2ray.initCoreEnv(base, "")
                 envReady = true
@@ -345,17 +388,16 @@ class NullVpnService : VpnService() {
         return buildString {
             appendLine("tunnel:")
             appendLine("  name: tun0")
-            appendLine("  mtu: 8500")
+            appendLine("  mtu: 1400")
             appendLine("  ipv4: 10.10.0.2")
-            appendLine("  ipv6: 'fc00::2'")
             appendLine("socks5:")
             appendLine("  port: $socksPort")
             appendLine("  address: 127.0.0.1")
             appendLine("  udp: 'udp'")
             appendLine("misc:")
-            appendLine("  tcp-read-write-timeout: 300000")
-            appendLine("  udp-read-write-timeout: 60000")
-            appendLine("  log-level: warn")
+            appendLine("  tcp-read-write-timeout: 60000")
+            appendLine("  udp-read-write-timeout: 30000")
+            appendLine("  log-level: error")
         }
     }
 
@@ -372,19 +414,16 @@ class NullVpnService : VpnService() {
     }
 
     private fun stopVpn() {
-        stopVpnInternal(notifyStop = true)
+        stopVpnInternal()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun stopVpnInternal(notifyStop: Boolean) {
+    private fun stopVpnInternal() {
         running = false
         startedOk = false
         tickJob?.cancel(); tickJob = null
         try { hev.htproxy.TProxyService.TProxyStopService() } catch (_: Throwable) {}
-        try { tunProc?.destroy() } catch (_: Exception) {}
-        try { tunProc?.destroyForcibly() } catch (_: Exception) {}
-        tunProc = null
         try { pfd?.close() } catch (_: Exception) {}
         pfd = null
         try { core?.stopLoop() } catch (_: Exception) {}
