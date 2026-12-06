@@ -217,7 +217,7 @@ class NullVpnService : VpnService() {
         val cfg = lastConfig ?: return
         if (!restarting.compareAndSet(false, true)) return
         try {
-            if (!running && startError != null) return
+            delay(500)
             startVpn(cfg, lastSplitEnabled, lastSplitApps, false)
         } finally {
             restarting.set(false)
