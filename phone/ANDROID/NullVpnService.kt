@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Network
 import android.net.VpnService
 import android.os.Build
@@ -54,6 +55,7 @@ class NullVpnService : VpnService() {
     private val restarting = AtomicBoolean(false)
     private var failCount = 0
     @Volatile private var envReady = false
+    private var netCb: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -84,12 +86,6 @@ class NullVpnService : VpnService() {
     override fun onRevoke() {
         stopVpn()
         super.onRevoke()
-    }
-
-    override fun onDefaultNetworkChanged(network: Network?) {
-        if (running && lastConfig != null) {
-            scope.launch { restartVpn() }
-        }
     }
 
     override fun onBind(intent: Intent?) = null
@@ -203,6 +199,7 @@ class NullVpnService : VpnService() {
             haveBase = false
             lastSample = connectedAt
             lastPing = -1
+            watchNetwork()
             startTicker()
             updateNotif("Connected")
         } catch (e: Throwable) {
@@ -420,10 +417,31 @@ class NullVpnService : VpnService() {
         stopSelf()
     }
 
+    private fun watchNetwork() {
+        unwatchNetwork()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (running && lastConfig != null && !restarting.get()) {
+                    scope.launch { restartVpn() }
+                }
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb); netCb = cb } catch (_: Exception) {}
+    }
+
+    private fun unwatchNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = netCb ?: return
+        try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        netCb = null
+    }
+
     private fun stopVpnInternal() {
         running = false
         startedOk = false
         tickJob?.cancel(); tickJob = null
+        unwatchNetwork()
         try { hev.htproxy.TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { pfd?.close() } catch (_: Exception) {}
         pfd = null
