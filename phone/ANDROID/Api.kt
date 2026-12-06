@@ -59,5 +59,6 @@ object Api {
         } catch (e: Exception) {
             ApiResult(false, 0, null, "Нет связи с сервером")
         }
+
     }
 }

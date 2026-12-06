@@ -1,47 +1,73 @@
-package com.nullvpn.app
+﻿package com.nullvpn.app
 
 import android.content.Context
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
-import java.io.ByteArrayInputStream
+import android.content.Intent
+import android.os.Build
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 
-class VpnController(ctx: Context) {
-    private val backend = GoBackend(ctx)
+class VpnController(private val ctx: Context) {
 
-    private val tunnel = object : Tunnel {
-        override fun getName(): String = "nullvpn"
-        override fun onStateChange(newState: Tunnel.State) {}
+    fun prepareEnv() {
+
     }
 
-    fun up(configText: String) {
-        val cfg = Config.parse(ByteArrayInputStream(configText.toByteArray()))
-        backend.setState(tunnel, Tunnel.State.UP, cfg)
+    fun start(configJson: String, splitEnabled: Boolean, splitApps: Set<String>) {
+        NullVpnService.startError = null
+        NullVpnService.startedOk = false
+        val i = Intent(ctx, NullVpnService::class.java).apply {
+            action = NullVpnService.ACTION_START
+            putExtra(NullVpnService.EXTRA_CONFIG, configJson)
+            putExtra(NullVpnService.EXTRA_SPLIT_ENABLED, splitEnabled)
+            putExtra(NullVpnService.EXTRA_SPLIT_APPS, splitApps.joinToString(","))
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.startForegroundService(i)
+        } else {
+            ctx.startService(i)
+        }
     }
 
-    fun down() {
-        backend.setState(tunnel, Tunnel.State.DOWN, null)
+    fun stop() {
+        val i = Intent(ctx, NullVpnService::class.java).apply { action = NullVpnService.ACTION_STOP }
+        try { ctx.startService(i) } catch (_: Exception) {}
     }
+
+    fun isRunning(): Boolean = NullVpnService.running
 
     fun stats(): Pair<Long, Long>? {
+        if (!NullVpnService.running) return null
+        return readTunStats()
+    }
+
+    private fun readTunStats(): Pair<Long, Long>? {
         return try {
-            val s = backend.getStatistics(tunnel)
-            Pair(s.totalRx(), s.totalTx())
-        } catch (e: Exception) {
+            val f = File("/proc/net/dev")
+            if (!f.exists()) return null
+            for (line in f.readLines()) {
+                val l = line.trim()
+                if (l.startsWith("tun0:")) {
+                    val parts = l.substringAfter(":").trim().split(Regex("\\s+"))
+                    if (parts.size >= 16) {
+                        val rx = parts[0].toLongOrNull() ?: 0L
+                        val tx = parts[8].toLongOrNull() ?: 0L
+                        return Pair(rx, tx)
+                    }
+                }
+            }
             null
-        }
+        } catch (_: Exception) { null }
     }
 
     fun ping(): Int {
+        if (!NullVpnService.running) return -1
+        val p = NullVpnService.lastPing
+        if (p > 0) return p
         val t0 = System.nanoTime()
         return try {
             Socket().use { it.connect(InetSocketAddress("1.1.1.1", 443), 1500) }
-            val ms = ((System.nanoTime() - t0) / 1_000_000L).toInt()
-            if (ms < 1) 1 else ms
-        } catch (e: Exception) {
-            -1
-        }
+            ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (_: Exception) { -1 }
     }
 }

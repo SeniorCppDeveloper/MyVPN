@@ -118,12 +118,17 @@ static ULONG_PTR   g_gdipToken = 0;
 static FontFamily* g_ff = nullptr;
 static Font *g_fBrand, *g_fBtn, *g_fStatus, *g_fTimer, *g_fSmall, *g_fBar, *g_fPing, *g_fInput;
 
-typedef BOOL(__cdecl* PFN_WireGuardTunnelService)(LPCWSTR confFile);
-static HMODULE g_tunnelLib = nullptr;
-static PFN_WireGuardTunnelService g_tunnelProc = nullptr;
+static HANDLE g_xrayProc = nullptr;
+static HANDLE g_hevProc = nullptr;
+static std::wstring g_xrayCfgPath;
+static std::wstring g_hevCfgPath;
+static int g_socksPort = 10808;
 
-static const wchar_t* TUNNEL_NAME = L"null_vpn";
-static const wchar_t* TUNNEL_SERVICE = L"WireGuardTunnel$null_vpn";
+static const wchar_t* TUNNEL_NAME = L"NullVPN";
+static const wchar_t* XRAY_PROC_NAME = L"xray.exe";
+static const wchar_t* HEV_PROC_NAME = L"hev-socks5-tunnel.exe";
+static const wchar_t* XRAY_CFG = L"vless.json";
+static const wchar_t* HEV_CFG = L"hev-socks5.yaml";
 
 static std::atomic<bool> g_busy(false);
 static std::atomic<bool> g_pingRun(false);
@@ -193,11 +198,10 @@ static std::wstring ToHex(const BYTE* d, size_t n) {
     return s;
 }
 
-
 static std::wstring DataPath(const wchar_t* name) { return ExeDir() + L"\\" + name; }
 
-// ===================== сервер: API, токен, устройство =====================
-static const wchar_t* API_HOST = L"82.148.250.26";
+static const wchar_t* API_HOST = L"45.9.117.198";
+static const INTERNET_PORT API_PORT = 8443;
 static const char* API_PIN = "81febbdfd68746198029a1633b5d6b45692f5658da439f5d88a4ded34e87db3f";
 
 static std::string g_token;
@@ -207,7 +211,7 @@ static bool g_authBusy = false, g_keyBusy = false, g_refreshing = false;
 static void ForceLogout(const std::wstring& msg);
 static void KeyResult(bool ok, const std::wstring& msg);
 
-static void SaveCurrent() {}   // данные аккаунта теперь на сервере
+static void SaveCurrent() {}
 
 static std::string Utf8(const std::wstring& w) {
     if (w.empty()) return "";
@@ -281,7 +285,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
     HINTERNET s = WinHttpOpen(L"NullVPN/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
     if (!s) return r;
     WinHttpSetTimeouts(s, 8000, 8000, 15000, 15000);
-    HINTERNET c = WinHttpConnect(s, API_HOST, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET c = WinHttpConnect(s, API_HOST, API_PORT, 0);
     DWORD fl = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
                SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
     auto open = [&](const wchar_t* m, const wchar_t* p) -> HINTERNET {
@@ -291,7 +295,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
         return q;
     };
     if (c) {
-        // пробный запрос без секретов: проверяем пин сертификата
+
         HINTERNET pr = open(L"GET", L"/");
         bool pinned = pr && WinHttpSendRequest(pr, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && PinOk(pr);
         if (pr) WinHttpCloseHandle(pr);
@@ -327,7 +331,6 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
     return r;
 }
 
-// выполнить функцию в UI-потоке
 static void UiPost(std::function<void()> f) {
     PostMessageW(g_hWnd, WM_APP_UI, 0, (LPARAM)new std::function<void()>(std::move(f)));
 }
@@ -344,7 +347,6 @@ static std::wstring ReadLineFile(const std::wstring& path) {
     return s;
 }
 
-// аватар хранится локально, путь к картинке привязан к логину
 static std::wstring AvatarFile(const std::wstring& u) {
     std::string b = Utf8(u);
     for (auto& ch : b) ch = (char)tolower((unsigned char)ch);
@@ -356,7 +358,6 @@ static void SaveAvatarPath() {
     if (f) { fputws(g_acc.avatar.c_str(), f); fclose(f); }
 }
 
-// постоянный id устройства: сервер создаёт под него отдельный WireGuard-пир
 static std::string DeviceId() {
     std::wstring p = DataPath(L"device.dat");
     std::wstring s = ReadLineFile(p);
@@ -694,12 +695,13 @@ static void AddPing(int p) {
 
 static void ShowError(int code) {
     switch (code) {
-    case 1:  g_errMsg = L"Не найден tunnel.dll"; break;
-    case 2:  g_errMsg = L"Нет файла null_vpn.conf"; break;
-    case 3:  g_errMsg = L"Ошибка создания службы"; break;
-    case 7:  g_errMsg = L"Подписка истекла"; break;
+    case 1:  g_errMsg = L"Missing xray.exe / hev-socks5-tunnel.exe / wintun.dll"; break;
+    case 2:  g_errMsg = L"Failed to write config"; break;
+    case 3:  g_errMsg = L"VPN process start failed"; break;
+    case 5:  g_errMsg = L"Server not responding"; break;
+    case 7:  g_errMsg = L"Subscription expired"; break;
     case 8:  g_errMsg = g_errText.c_str(); break;
-    default: g_errMsg = L"Сервер не отвечает"; break;
+    default: g_errMsg = L"Connection error"; break;
     }
     g_errUntil = GetTickCount64() + 7000;
 }
@@ -709,98 +711,17 @@ static bool FileExists(const std::wstring& p) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static bool LoadTunnelLib() {
-    if (g_tunnelLib) return true;
-    std::wstring dllPath = ExeDir() + L"\\tunnel.dll";
-    g_tunnelLib = LoadLibraryW(dllPath.c_str());
-    if (!g_tunnelLib) return false;
-    g_tunnelProc = (PFN_WireGuardTunnelService)GetProcAddress(g_tunnelLib, "WireGuardTunnelService");
-    return g_tunnelProc != nullptr;
+static void KillProc(HANDLE& h) {
+    if (!h) return;
+    TerminateProcess(h, 0);
+    WaitForSingleObject(h, 3000);
+    CloseHandle(h);
+    h = nullptr;
 }
 
-static void RemoveTunnelService() {
-    SC_HANDLE sc = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!sc) return;
-    SC_HANDLE sv = OpenServiceW(sc, TUNNEL_SERVICE, DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS);
-    if (sv) {
-        SERVICE_STATUS st;
-        ControlService(sv, SERVICE_CONTROL_STOP, &st);
-        DeleteService(sv);
-        CloseServiceHandle(sv);
-    }
-    CloseServiceHandle(sc);
-}
-
-static bool InstallTunnelService(const std::wstring& exePath, const std::wstring& confPath) {
-    SC_HANDLE sc = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
-    if (!sc) return false;
-    std::wstring binPath = L"\"" + exePath + L"\" /service \"" + confPath + L"\"";
-    SC_HANDLE sv = CreateServiceW(
-        sc, TUNNEL_SERVICE, L"NULL VPN Tunnel",
-        SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
-        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
-        binPath.c_str(),
-        nullptr, nullptr, L"Nsi\0TcpIp\0", nullptr, nullptr);
-    bool ok = false;
-    if (sv) {
-        SERVICE_SID_INFO si = {};
-        si.dwServiceSidType = SERVICE_SID_TYPE_UNRESTRICTED;
-        ChangeServiceConfig2W(sv, SERVICE_CONFIG_SERVICE_SID_INFO, &si);
-        CloseServiceHandle(sv);
-        ok = true;
-    }
-    CloseServiceHandle(sc);
-    return ok;
-}
-
-static bool StartTunnelService() {
-    SC_HANDLE sc = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!sc) return false;
-    SC_HANDLE sv = OpenServiceW(sc, TUNNEL_SERVICE, SERVICE_START | SERVICE_QUERY_STATUS);
-    bool ok = false;
-    if (sv) {
-        if (StartServiceW(sv, 0, nullptr)) {
-            SERVICE_STATUS st;
-            for (int i = 0; i < 40; i++) {
-                if (QueryServiceStatus(sv, &st) && st.dwCurrentState == SERVICE_RUNNING) { ok = true; break; }
-                Sleep(250);
-            }
-        }
-        CloseServiceHandle(sv);
-    }
-    CloseServiceHandle(sc);
-    return ok;
-}
-
-static void StopTunnel() { RemoveTunnelService(); }
-
-static void LoadPingTarget() {
-    std::string dns, pt;
-    FILE* f = nullptr;
-    _wfopen_s(&f, g_confPath.c_str(), L"r");
-    if (f) {
-        char line[512];
-        while (fgets(line, sizeof(line), f)) {
-            std::string s = line;
-            size_t st = s.find_first_not_of(" \t#");
-            if (st == std::string::npos) continue;
-            s = s.substr(st);
-            size_t eq = s.find('=');
-            if (eq == std::string::npos) continue;
-            std::string key = s.substr(0, eq);
-            while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
-            for (auto& c : key) c = (char)tolower((unsigned char)c);
-            std::string val = s.substr(eq + 1);
-            size_t a = val.find_first_not_of(" \t");
-            if (a == std::string::npos) continue;
-            size_t b = val.find_first_of(" ,\r\n\t", a);
-            val = val.substr(a, b == std::string::npos ? std::string::npos : b - a);
-            if (key == "pingtarget") pt = val;
-            else if (key == "dns" && dns.empty()) dns = val;
-        }
-        fclose(f);
-    }
-    g_pingIp = !pt.empty() ? pt : (!dns.empty() ? dns : "1.1.1.1");
+static void StopTunnel() {
+    KillProc(g_hevProc);
+    KillProc(g_xrayProc);
 }
 
 static int PingOnce(const std::string& ip, DWORD timeoutMs) {
@@ -824,13 +745,15 @@ static int PingOnce(const std::string& ip, DWORD timeoutMs) {
 static void StartPing() {
     g_pingRun = true;
     g_pingThread = std::thread([] {
+        WSADATA wsa = {}; WSAStartup(MAKEWORD(2, 2), &wsa);
         while (g_pingRun) {
             int r = PingOnce(g_pingIp, 900);
             if (!g_pingRun) break;
             PostMessageW(g_hWnd, WM_APP_PING, (WPARAM)r, 0);
             for (int i = 0; i < 10 && g_pingRun; i++) Sleep(100);
         }
-        });
+        WSACleanup();
+    });
 }
 
 static void StopPing() {
@@ -863,71 +786,157 @@ static void SampleTraffic(ULONGLONG now) {
     g_lastRx = rx; g_lastTx = tx; g_haveBase = true;
 }
 
+static bool StartHiddenProcess(const std::wstring& exe, const std::wstring& args, const std::wstring& workDir, HANDLE& out) {
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    BOOL ok = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW, nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi);
+    if (!ok) return false;
+    CloseHandle(pi.hThread);
+    out = pi.hProcess;
+    return true;
+}
+
+static int DetectSocksPort(const std::string& cfg, int fallback) {
+
+    try {
+
+        size_t p = cfg.find("\"inbounds\"");
+        if (p == std::string::npos) p = 0;
+        size_t q = cfg.find("\"port\"", p);
+        if (q != std::string::npos) {
+            q = cfg.find(':', q);
+            if (q != std::string::npos) {
+                int v = atoi(cfg.c_str() + q + 1);
+                if (v > 0 && v < 65536) return v;
+            }
+        }
+    } catch (...) {}
+    return fallback;
+}
+
+static bool WriteTextFile(const std::wstring& path, const std::string& text) {
+    FILE* f = nullptr;
+    _wfopen_s(&f, path.c_str(), L"wb");
+    if (!f) return false;
+    fwrite(text.data(), 1, text.size(), f);
+    fclose(f);
+    return true;
+}
+
+static std::string BuildHevConfig(int socksPort) {
+    char b[1024];
+    sprintf_s(b,
+        "tunnel:\n"
+        "  name: NullVPN\n"
+        "  mtu: 8500\n"
+        "  ipv4: 10.10.0.2\n"
+        "  ipv6: 'fc00::2'\n"
+        "socks5:\n"
+        "  port: %d\n"
+        "  address: 127.0.0.1\n"
+        "  udp: 'udp'\n"
+        "misc:\n"
+        "  tcp-read-write-timeout: 300000\n"
+        "  udp-read-write-timeout: 60000\n"
+        "  log-level: warn\n", socksPort);
+    return std::string(b);
+}
+
+static bool WaitForPort(int port, int ms) {
+    for (int i = 0; i < ms / 200; i++) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s != INVALID_SOCKET) {
+            sockaddr_in a = {};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((u_short)port);
+            inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+            int r = connect(s, (sockaddr*)&a, sizeof(a));
+            closesocket(s);
+            if (r == 0) return true;
+        }
+        Sleep(200);
+    }
+    return false;
+}
+
+static bool ProcessAlive(HANDLE h) {
+    if (!h) return false;
+    DWORD code = 0;
+    if (!GetExitCodeProcess(h, &code)) return false;
+    return code == STILL_ACTIVE;
+}
+
 static void ConnectWorker() {
     int err = 0;
     bool authLost = false;
-    g_confPath = ExeDir() + L"\\null_vpn.conf";
+    std::wstring dir = ExeDir();
+    g_xrayCfgPath = dir + L"\\" + XRAY_CFG;
+    g_hevCfgPath = dir + L"\\" + HEV_CFG;
+    std::wstring xrayExe = dir + L"\\" + XRAY_PROC_NAME;
+    std::wstring hevExe = dir + L"\\" + HEV_PROC_NAME;
+    std::wstring wintun = dir + L"\\wintun.dll";
 
-    if (!LoadTunnelLib()) {
+    if (!FileExists(xrayExe) || !FileExists(hevExe) || !FileExists(wintun)) {
         err = 1;
-    }
-    else {
+    } else {
         std::string tok = g_token;
         ApiRes c = ApiCall("POST", L"/api/config", tok, "{\"device\":\"" + JEsc(DeviceId()) + "\"}");
         std::string cfg;
         if (!c.ok || !JStr(c.body, "config", cfg) || cfg.empty()) {
             authLost = (c.code == 401);
-            g_errText = authLost ? L"Сессия истекла, войдите снова"
-                      : (c.ok ? L"Сервер не выдал конфиг" : c.err);
+            g_errText = authLost ? L"Session expired, sign in again"
+                      : (c.ok ? L"Server did not return config" : c.err);
             err = 8;
-        }
-        else {
-            FILE* f = nullptr;
-            _wfopen_s(&f, g_confPath.c_str(), L"wb");
-            if (!f) err = 2;
-            else { fwrite(cfg.data(), 1, cfg.size(), f); fclose(f); }
+        } else {
+            g_socksPort = DetectSocksPort(cfg, 10808);
+            if (!WriteTextFile(g_xrayCfgPath, cfg)) err = 2;
+            else if (!WriteTextFile(g_hevCfgPath, BuildHevConfig(g_socksPort))) err = 2;
         }
     }
 
     if (err == 0) {
-        LoadPingTarget();
-        RemoveTunnelService();
+        StopTunnel();
+        WSADATA wsa = {}; WSAStartup(MAKEWORD(2, 2), &wsa);
 
-        std::wstring exePath;
-        {
-            wchar_t b[MAX_PATH];
-            GetModuleFileNameW(nullptr, b, MAX_PATH);
-            exePath = b;
-        }
-
-        if (!InstallTunnelService(exePath, g_confPath)) {
+        if (!StartHiddenProcess(xrayExe, L"run -c \"" + g_xrayCfgPath + L"\"", dir, g_xrayProc)) {
             err = 3;
-        }
-        else if (!StartTunnelService()) {
+        } else if (!WaitForPort(g_socksPort, 8000) || !ProcessAlive(g_xrayProc)) {
             err = 3;
-            RemoveTunnelService();
-        }
-        else {
+            StopTunnel();
+        } else if (!StartHiddenProcess(hevExe, L"\"" + g_hevCfgPath + L"\"", dir, g_hevProc)) {
+            err = 3;
+            StopTunnel();
+        } else {
             bool ok = false;
-            for (int i = 0; i < 6 && !ok; i++) {
-                ok = PingOnce(g_pingIp, 1000) >= 0;
-                if (!ok) Sleep(300);
+            for (int i = 0; i < 12 && !ok; i++) {
+                ok = PingOnce("1.1.1.1", 1200) >= 0;
+                if (!ok) Sleep(400);
             }
             if (!ok) {
-                err = 5;
-                RemoveTunnelService();
+
+                ok = ProcessAlive(g_xrayProc) && ProcessAlive(g_hevProc);
             }
+            if (!ok) { err = 5; StopTunnel(); }
         }
+        WSACleanup();
     }
+
     PostMessageW(g_hWnd, WM_APP_CONNECTED, (WPARAM)err, 0);
-    if (authLost) UiPost([] { ForceLogout(L"Сессия истекла, войдите снова"); });
+    if (authLost) UiPost([] { ForceLogout(L"Session expired, sign in again"); });
     g_workers--;
 }
 
 static void ShutdownVpn() {
     for (int i = 0; i < 250 && g_workers > 0; i++) Sleep(100);
     StopPing();
-    if (g_state != ST_OFF) StopTunnel();
+    StopTunnel();
 }
 
 static void ToggleConnection() {
@@ -1002,7 +1011,7 @@ static void RefreshMe() {
         UiPost([r] {
             g_refreshing = false;
             if (r.ok) ApplyMe(r.body);
-            else if (r.code == 401) ForceLogout(L"Сессия истекла, войдите снова");
+            else if (r.code == 401) ForceLogout(L"Session expired, sign in again");
         });
     }).detach();
 }
@@ -1063,7 +1072,7 @@ static void RedeemKey() {
                 swprintf_s(b, L"Ключ активирован: +%d дн.", (int)JNum(r.body, "days"));
                 KeyResult(true, b);
                 RefreshMe();
-            } else if (r.code == 401) ForceLogout(L"Сессия истекла, войдите снова");
+            } else if (r.code == 401) ForceLogout(L"Session expired, sign in again");
             else KeyResult(false, r.err);
         });
     }).detach();
@@ -1099,14 +1108,12 @@ static void PasteInto(std::wstring& target, size_t maxLen) {
     CloseClipboard();
 }
 
-
 static void KeyResult(bool ok, const std::wstring& msg) {
     g_keyMsgOk = ok;
     g_keyMsg = msg;
     g_keyMsgT = 6.f;
     if (!ok) g_keyShake = 1.f;
 }
-
 
 static void AddKeyChar(wchar_t c) {
     c = (wchar_t)towupper(c);
@@ -2125,7 +2132,6 @@ static void UpdateHover(HWND hwnd, POINT pt) {
     }
 }
 
-
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
 
@@ -2371,17 +2377,8 @@ static bool IsElevated() {
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argv && argc == 3 && !wcscmp(argv[1], L"/service")) {
-        if (LoadTunnelLib()) {
-            int ret = g_tunnelProc(argv[2]);
-            LocalFree(argv);
-            return ret;
-        }
-        LocalFree(argv);
-        return 1;
-    }
     if (argv) LocalFree(argv);
-    
+
     if (!IsElevated()) {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(nullptr, exe, MAX_PATH);

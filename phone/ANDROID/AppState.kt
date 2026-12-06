@@ -506,7 +506,11 @@ class AppState(val ctx: Context) {
 
     fun showError(msg: String) {
         errMsg = msg
-        errUntil = System.currentTimeMillis() + 7000L
+        errUntil = System.currentTimeMillis() + 12000L
+        android.util.Log.e("NullVpn", "showError: $msg")
+        try {
+            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {}
     }
 
     private fun setError(msg: String) {
@@ -734,25 +738,26 @@ class AppState(val ctx: Context) {
                 if (!c.ok || j == null) {
                     msg = c.error ?: "Нет связи с сервером"
                 } else {
+                    val cfg = j.optString("config")
                     try {
-                        vpn.up(applySplit(j.optString("config"), useSplit, spSel))
+                        vpn.prepareEnv()
+                        vpn.start(cfg, useSplit, spSel)
                     } catch (ex: Exception) {
-                        msg = "Туннель: " + (ex.message ?: ex.javaClass.simpleName).take(60)
+                        msg = "Ошибка: " + (ex.message ?: ex.javaClass.simpleName).take(80)
                     }
                     if (msg == null) {
                         var ok = false
                         var i = 0
-                        while (i < 6 && !ok) {
-                            ok = vpn.ping() >= 0
-                            if (!ok) delay(300)
+                        while (i < 30 && !ok) {
+                            if (NullVpnService.startedOk && NullVpnService.running) { ok = true; break }
+                            val se = NullVpnService.startError
+                            if (se != null) { msg = se; break }
+                            delay(300)
                             i++
                         }
-                        if (!ok) {
-                            msg = "Сервер не отвечает"
-                            try {
-                                vpn.down()
-                            } catch (ex: Exception) {
-                            }
+                        if (msg == null && !ok) {
+                            msg = NullVpnService.startError ?: "Сервер не отвечает"
+                            try { vpn.stop() } catch (_: Exception) {}
                         }
                     }
                 }
@@ -774,7 +779,7 @@ class AppState(val ctx: Context) {
             ping = -1
             pings.clear()
             startSampler()
-            VpnServiceNotifier.start(ctx)
+
         } else {
             vstate = VState.OFF
             showError(err)
@@ -829,17 +834,8 @@ class AppState(val ctx: Context) {
     fun splitDirty(): Boolean = vstate == VState.ON && sigOf(splitEnabled, splitSel) != appliedSig
 
     private fun applySplit(cfg: String, useSplit: Boolean, sel: Set<String>): String {
-        if (!useSplit) return cfg
-        if (sel.isEmpty()) return cfg
-        val pkgs = sel + ctx.packageName
-        val lines = cfg.lines().filterNot {
-            val k = it.substringBefore("=").trim().lowercase()
-            k == "includedapplications" || k == "excludedapplications"
-        }.toMutableList()
-        val idx = lines.indexOfFirst { it.trim().equals("[Interface]", ignoreCase = true) }
-        if (idx < 0) return cfg
-        lines.add(idx + 1, "IncludedApplications = " + pkgs.sorted().joinToString(", "))
-        return lines.joinToString("\n")
+
+        return cfg
     }
 
     fun openApps() {
@@ -907,7 +903,7 @@ class AppState(val ctx: Context) {
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    vpn.down()
+                    vpn.stop()
                 } catch (e: Exception) {
                 }
             }
@@ -924,11 +920,11 @@ class AppState(val ctx: Context) {
         vstate = VState.OFF
         ping = -1
         pings.clear()
-        VpnServiceNotifier.stop(ctx)
+
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    vpn.down()
+                    vpn.stop()
                 } catch (e: Exception) {
                 }
             }
