@@ -46,6 +46,6 @@ class MainActivity : ComponentActivity() {
         val st = shared!!
         st.requestVpn = { vpnLauncher.launch(it) }
         st.pickAvatar = { picker.launch("image/*") }
-        setContent { NullVpnApp(st) }
+        setContent { GloamApp(st) }
     }
 }

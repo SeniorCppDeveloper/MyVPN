@@ -12,21 +12,23 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 fun DrawScope.paintAll(a: AppState) {
-    drawRect(vGrad(A(255, 12, 8, 24), A(255, 2, 1, 6), 0f, size.height))
+    drawRect(vGrad(A(255, 8, 8, 10), A(255, 3, 3, 4), 0f, size.height))
     withTransform({
         translate(a.ox, a.oy)
         scale(a.s, a.s, Offset.Zero)
-    }) { paintGlows(a) }
-    for (p in a.particles) {
-        val tw = 0.5f + 0.5f * sin(a.time * 1.4f + p.phase)
-        val pa = 110f * p.alpha * (0.3f + 0.7f * tw) * (0.55f + 0.45f * a.conn)
-        drawCircle(A(pa.toInt(), 200, 150, 255), p.r * a.s, Offset(p.x * size.width, p.y * size.height))
+    }) { paintBackdrop(a) }
+    if (a.snowEnabled) {
+        for (f in a.snow) {
+            val x = (f.baseX + sin(a.time * 0.22f + f.phase) * 0.014f) * size.width
+            drawCircle(A(f.alpha, 210, 210, 220), f.r * a.s, Offset(x, f.y * size.height))
+        }
     }
     withTransform({
         translate(a.ox, a.oy)
@@ -36,63 +38,50 @@ fun DrawScope.paintAll(a: AppState) {
             Screen.LOGIN, Screen.REGISTER -> paintAuth(a)
             Screen.MAIN -> paintMain(a)
             Screen.SUB -> paintSub(a)
+            Screen.SETTINGS -> paintSettings(a)
             Screen.APPS -> paintApps(a)
         }
     }
 }
 
-fun DrawScope.paintGlows(a: AppState) {
-    val t = a.time
-    val conn = a.conn
-    val drift = sin(t * 0.35f) * 14f
-    val L = a.L
-    when (a.screen) {
-        Screen.MAIN -> {
-            blob(L.pcx + drift, L.pcy, 230f, 230f, A((26f + 44f * conn).toInt(), 130, 60, 230))
-            if (conn > 0.02f) blob(L.pcx - drift, L.pcy, 170f, 170f, A((40f * conn).toInt(), 170, 90, 255))
-        }
-        Screen.SUB -> blob(W / 2f - drift, L.statusCard.t + 40f, 260f, 150f, if (a.isPremium()) A(40, 225, 160, 255) else A(24, 150, 90, 255))
-        Screen.APPS -> blob(W / 2f - drift, 110f, 260f, 170f, A(30, 130, 60, 230))
-        else -> blob(W / 2f + drift, L.logo.t + 40f, 260f, 200f, A(34, 130, 60, 230))
+fun DrawScope.paintBackdrop(a: AppState) {
+    val y = a.areaH * 0.46f + sin(a.time * 0.11f) * 7f
+    val p = Path().apply {
+        moveTo(-40f, y + 30f)
+        cubicTo(W * 0.24f, y - 12f, W * 0.72f, y + 34f, W + 40f, y - 16f)
     }
-    blob(W / 2f, a.areaH - 40f, 240f, 120f, A(22, 100, 50, 200))
+    drawPath(p, A(7, 210, 210, 220), style = Stroke(7f))
+    drawPath(p, A(16, 210, 210, 220), style = Stroke(1f))
 }
 
 fun DrawScope.gradButton(rc: Rc, r: Float, hv: Float, pressed: Boolean, ready: Boolean, label: String, size: Float, t: Float) {
     val pr = if (pressed) 1f else 0f
     val x = rc.l + pr * 2f
-    val y = rc.t + pr * 1.5f
+    val y = rc.t + pr * 1f
     val w = rc.w - pr * 4f
-    val h = rc.h - pr * 3f
+    val h = rc.h - pr * 2f
+    rr(x, y, w, h, r, mix(A(255, 17, 17, 20), A(255, 28, 28, 32), hv))
+    rrS(
+        x, y, w, h, r,
+        if (ready) A((150f + 80f * hv).toInt().coerceIn(0, 255), 210, 210, 220) else A(255, 45, 45, 52),
+        1f
+    )
     if (ready) {
-        glowRR(x, y, w, h, r, A(255, 190, 100, 255), hv)
-        rrB(
-            x, y, w, h, r,
-            dGrad(
-                mix(A(255, 118, 52, 214), A(255, 150, 82, 244), hv),
-                mix(A(255, 172, 80, 248), A(255, 214, 118, 255), hv), x, y, w, h
-            )
-        )
-        val sp = (t * 0.4f) % 1.8f - 0.4f
-        shimmer(rrPath(x, y, w, h, r), y, h, x + sp * w, 40f, 0.2f)
-        rrS(x, y, w, h, r, A(70, 255, 255, 255))
-    } else {
-        rr(x, y, w, h, r, A(255, 34, 26, 54))
+        drawLine(A((70f + 70f * hv).toInt().coerceIn(0, 255), 210, 210, 220), Offset(x + r, y + 1f), Offset(x + w - r, y + 1f), 1f)
     }
-    txt(label, x, y, w, h, size, if (ready) WHITE else A(255, 105, 88, 140))
+    txt(label, x, y, w, h, size, if (ready) WHITE else A(255, 130, 108, 140))
 }
 
 fun DrawScope.fieldBox(r: Rc, f: Float, isErr: Boolean, shakeX: Float, icon: Int, placeholder: String, empty: Boolean) {
     withTransform({ translate(shakeX, 0f) }) {
         val rad = 20f
-        if (f > 0.02f) for (i in 2 downTo 1) rrS(r.l, r.t, r.w, r.h, rad, A((f * 26f / i).toInt(), 160, 90, 255), 2f + i * 3f)
-        rr(r.l, r.t, r.w, r.h, rad, mix(A(255, 17, 12, 30), A(255, 24, 16, 44), f))
+        rr(r.l, r.t, r.w, r.h, rad, mix(A(255, 14, 14, 17), A(255, 24, 24, 28), f))
         rrS(
             r.l, r.t, r.w, r.h, rad,
-            if (isErr) A(255, 235, 80, 120) else mix(A(255, 56, 42, 92), A(255, 150, 80, 235), f),
-            1.2f + 0.8f * f
+            if (isErr) A(255, 204, 122, 128) else mix(A(255, 45, 45, 52), A(255, 206, 206, 216), f),
+            1.2f + 0.5f * f
         )
-        val icc = mix(A(255, 110, 88, 160), A(255, 190, 130, 255), f)
+        val icc = mix(A(255, 116, 116, 124), A(255, 210, 210, 220), f)
         scaled(r.l + 30f, r.t + r.h / 2f, 1.3f) {
             when (icon) {
                 0 -> iconUser(0f, 0f, icc)
@@ -113,13 +102,16 @@ fun DrawScope.paintAuth(a: AppState) {
         val ls = 76f
         val lx = (W - ls) / 2f
         val ly = L.logo.t + 16f
-        for (i in 3 downTo 1) {
-            rr(
-                lx - i * 5f, ly - i * 5f, ls + i * 10f, ls + i * 10f, ls * 0.3f + i * 5f,
-                A((16f + 5f * (3 - i) + 6f * sin(t * 1.6f)).toInt(), 160, 90, 255)
-            )
-        }
-        drawLogo(lx, ly + sin(t * 1.3f) * 2f, ls)
+        val ccx = lx + ls / 2f
+        val ccy = ly + ls / 2f
+        val cr = ls * 0.73f
+        drawCircle(A(14, 210, 210, 220), cr, Offset(ccx, ccy), style = Stroke(1f))
+        drawArc(
+            A(56, 210, 210, 220), (t * 22f) % 360f, 130f, false,
+            Offset(ccx - cr, ccy - cr), Size(cr * 2f, cr * 2f),
+            style = Stroke(1.5f, cap = StrokeCap.Round)
+        )
+        drawLogo(lx, ly, ls)
     }
 
     reveal(a, 1, L.titleBlock.l, L.titleBlock.t, L.titleBlock.w, L.titleBlock.h) {
@@ -180,11 +172,15 @@ fun DrawScope.paintMain(a: AppState) {
     reveal(a, 0, L.topBar.l, L.topBar.t, L.topBar.w, L.topBar.h) {
         val tb = L.topBar
         drawLogo(tb.l, tb.t + 15f, 34f)
-        txt("NULL VPN", tb.l + 44f, tb.t, 120f, tb.h, 18f, A(255, 215, 190, 255), 0)
+        txt("GLOAM VPN", tb.l + 44f, tb.t, 130f, tb.h, 18f, A(255, 210, 210, 220), 0)
         val ab = L.avatarBtn
         val acx = (ab.l + ab.r) / 2f
         val acy = (ab.t + ab.b) / 2f
         val hv = a.hvOf(Hit.AVATAR)
+        val sb = L.settingsBtn
+        val shv = a.hvOf(Hit.SETTINGS)
+        drawCircle(A((30f + 26f * shv).toInt(), 190, 190, 200), sb.h / 2f, Offset((sb.l + sb.r) / 2f, (sb.t + sb.b) / 2f))
+        scaled((sb.l + sb.r) / 2f, (sb.t + sb.b) / 2f, 1.25f) { iconSettings(0f, 0f, mix(A(255, 150, 150, 170), WHITE, shv)) }
         if (a.avatar != null) {
             avatarDisc(a, acx, acy, 24f)
         } else {
@@ -211,65 +207,68 @@ fun DrawScope.paintMain(a: AppState) {
     val r = r0 * (1f + hover * 0.03f - a.press * 0.05f)
 
     reveal(a, 1, cx - r0 - 14f, cy - r0 - 14f, (r0 + 14f) * 2f, (r0 + 14f) * 2f) {
-        if (conn > 0.02f) {
-            for (k in 0 until 3) {
-                val ph = (t * 0.45f + k / 3f) % 1f
-                drawCircle(
-                    A(((1f - ph) * (1f - ph) * 110f * conn).toInt(), 200, 120, 255),
-                    r + 6f + ph * 34f, Offset(cx, cy), style = Stroke(2f)
-                )
+        val ring = r + 12f
+        val head = ((t * 15f).toInt() % 36 + 36) % 36
+        for (i in 0 until 36) {
+            val ang = (i * 10f - 90f) * 0.01745329f
+            val active = when (a.vstate) {
+                VState.ON -> i < 27
+                VState.CONNECTING -> (i - head + 36) % 36 < 9
+                else -> i % 9 == 0
             }
+            val len = if (i % 9 == 0) 7f else 3f
+            val r1 = ring + 7f
+            val r2 = r1 + len
+            val ca = cos(ang)
+            val sa = sin(ang)
+            drawLine(
+                A(if (active) 190 else 38, 210, 210, 220),
+                Offset(cx + ca * r1, cy + sa * r1),
+                Offset(cx + ca * r2, cy + sa * r2),
+                if (i % 9 == 0) 1.6f else 1f
+            )
         }
         if (a.rip > 0f) {
-            drawCircle(A(((1f - a.rip) * 160f).toInt(), 235, 190, 255), r + 6f + ease(a.rip) * 36f, Offset(cx, cy), style = Stroke(2f))
+            drawCircle(A(((1f - a.rip) * 120f).toInt(), 210, 210, 220), r + 8f + ease(a.rip) * 42f, Offset(cx, cy), style = Stroke(1f))
         }
-        drawCircle(mix(A(255, 70, 50, 100), A(255, 190, 110, 255), conn), r + 8f, Offset(cx, cy), style = Stroke(3f))
-        val c1 = mix(mix(A(255, 88, 36, 165), A(255, 150, 64, 238), conn), A(255, 175, 120, 255), hover * 0.25f)
-        val c2 = mix(mix(A(255, 128, 62, 208), A(255, 222, 98, 255), conn), A(255, 210, 150, 255), hover * 0.25f)
-        drawCircle(dGrad(c1, c2, cx - r, cy - r, r * 2f, r * 2f), r, Offset(cx, cy))
-        val clip = Path().apply { addOval(Rect(cx - r, cy - r, cx + r, cy + r)) }
-        val sp = (t * (if (a.vstate == VState.CONNECTING) 1.1f else 0.3f)) % 1.8f - 0.4f
-        shimmer(clip, cy - r, r * 2f, cx - r + sp * r * 2f, r * 0.45f, 0.2f)
-        drawCircle(A(40, 255, 255, 255), r - 8f, Offset(cx, cy), style = Stroke(1.2f))
+        val breathe = if (a.vstate == VState.CONNECTING) 0.5f + 0.5f * sin(t * 2.6f) else 0f
+        drawCircle(mix(A(255, 18, 18, 22), A(255, 32, 32, 36), breathe), r, Offset(cx, cy))
+        drawCircle(
+            A((148f + 46f * a.conn + 40f * breathe).toInt().coerceIn(0, 255), 210, 210, 220),
+            r, Offset(cx, cy), style = Stroke(1.4f)
+        )
         if (a.vstate != VState.OFF) {
             drawArc(
-                A(255, 235, 180, 255),
-                (t * (if (a.vstate == VState.CONNECTING) 420f else 150f)) % 360f, 80f, false,
-                Offset(cx - r - 8f, cy - r - 8f), Size((r + 8f) * 2f, (r + 8f) * 2f),
-                style = Stroke(3f, cap = StrokeCap.Round)
+                A((90 + 65 * a.conn).toInt().coerceIn(0, 255), 210, 210, 220),
+                (t * 26f) % 360f, 58f, false,
+                Offset(cx - ring - 8f, cy - ring - 8f), Size((ring + 8f) * 2f, (ring + 8f) * 2f),
+                style = Stroke(2f, cap = StrokeCap.Round)
             )
         }
-
-        val icy = cy - r * 0.16f
-        val ir = r * 0.28f
-        val sw = max(4f, r * 0.07f)
-        if (a.vstate == VState.CONNECTING) {
-            drawArc(
-                WHITE, (t * 420f) % 360f, 260f, false, Offset(cx - ir, icy - ir), Size(ir * 2f, ir * 2f),
-                style = Stroke(sw, cap = StrokeCap.Round)
-            )
-        } else if (!prem && a.vstate == VState.OFF) {
-            withTransform({
-                translate(cx, icy)
-                scale(r / 22f, r / 22f, Offset.Zero)
-            }) { iconCrown(0f, 0f, WHITE) }
-        } else {
-            drawArc(
-                WHITE, 300f, 300f, false, Offset(cx - ir, icy - ir), Size(ir * 2f, ir * 2f),
-                style = Stroke(sw, cap = StrokeCap.Round)
-            )
-            line(WHITE, cx, icy - ir * 1.15f, cx, icy - ir * 0.05f, sw)
+        val icy = cy - r * 0.14f
+        val ir = r * 0.26f
+        val sw = max(4f, r * 0.06f)
+        when {
+            a.vstate == VState.CONNECTING ->
+                drawArc(WHITE, (t * 150f) % 360f, 300f, false, Offset(cx - ir, icy - ir), Size(ir * 2f, ir * 2f), style = Stroke(sw, cap = StrokeCap.Round))
+            a.vstate == VState.ON -> {
+                drawArc(WHITE, 300f, 300f, false, Offset(cx - ir, icy - ir), Size(ir * 2f, ir * 2f), style = Stroke(sw, cap = StrokeCap.Round))
+                line(WHITE, cx, icy - ir * 1.12f, cx, icy - ir * 0.05f, sw)
+            }
+            !prem && a.vstate == VState.OFF ->
+                withTransform({ translate(cx, icy); scale(r / 22f, r / 22f, Offset.Zero) }) { iconCrown(0f, 0f, WHITE) }
+            else ->
+                withTransform({ translate(cx, icy); scale(r / 22f, r / 22f, Offset.Zero) }) { iconLock(0f, 0f, A(255, 206, 206, 216)) }
         }
-
         val ty = cy + r * 0.52f
         if (!prem && a.vstate == VState.OFF) {
             txt("ОФОРМИТЬ", cx - r, ty - 10f, r * 2f, 18f, 14f, WHITE)
             txt("ПОДПИСКУ", cx - r, ty + 9f, r * 2f, 18f, 14f, WHITE)
         } else if (a.vstate == VState.ON) {
-            val s = ((now - a.connectedAt) / 1000L).toInt()
-            txt(String.format("%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60), cx - r, ty - 11f, r * 2f, 26f, 22f, WHITE)
+            val secs = ((now - a.connectedAt) / 1000L).toInt()
+            txt(String.format("%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60), cx - r, ty - 11f, r * 2f, 26f, 22f, WHITE)
         } else if (a.vstate == VState.CONNECTING) {
-            txt("ПОДКЛЮЧЕНИЕ" + ".".repeat(((t * 3f).toInt()) % 4), cx - r, ty - 9f, r * 2f, 18f, 15f, WHITE)
+            txt("ПОДКЛЮЧЕНИЕ" + ".".repeat(((t * 2f).toInt()) % 4), cx - r, ty - 9f, r * 2f, 18f, 15f, WHITE)
         } else {
             txt("ПОДКЛЮЧИТЬ", cx - r, ty - 9f, r * 2f, 18f, 17f, WHITE)
         }
@@ -305,24 +304,26 @@ fun DrawScope.paintMain(a: AppState) {
         txt(shown, px + 30f, sp.t, pw - 30f, sp.h, 15f, tc)
     }
 
-    reveal(a, 3, L.stats[0].l, L.stats[0].t, L.stats[2].r - L.stats[0].l, L.stats[0].h) {
-        val on = a.vstate == VState.ON
-        val d = fmtSpeed(a.downSpeed)
-        val u = fmtSpeed(a.upSpeed)
-        statCard(L.stats[0], "СКАЧИВАНИЕ", if (on) d.first else "—", if (on) d.second else "", A(255, 215, 200, 245), 0)
-        statCard(L.stats[1], "ОТДАЧА", if (on) u.first else "—", if (on) u.second else "", A(255, 215, 200, 245), 1)
-        val p = a.ping
-        val pc = if (p < 80) A(255, 120, 230, 160) else if (p < 150) A(255, 240, 200, 90) else A(255, 240, 90, 120)
-        statCard(
-            L.stats[2], "ПИНГ", if (on && p > 0) p.toString() else "—", if (on && p > 0) "мс" else "",
-            if (on && p > 0) mix(A(255, 150, 120, 200), pc, a.pingFade) else A(255, 110, 90, 150), -1
+    val pNum = a.ping
+    if (a.vstate == VState.ON && pNum > 0) {
+        txt(
+            "ПИНГ  $pNum мс", W / 2f - 100f, L.graph.t - 20f, 200f, 20f, 14f,
+            mix(A(255, 140, 140, 160), A(255, 210, 210, 220), a.pingFade), 1
         )
+    } else {
+        txt("ПИНГ  —", W / 2f - 100f, L.graph.t - 20f, 200f, 20f, 14f, A(255, 110, 90, 150), 1)
     }
 
     reveal(a, 4, L.graph.l, L.graph.t, L.graph.w, L.graph.h) {
         val g = L.graph
         card(g.l, g.t, g.w, g.h, 18f, A(255, 20, 14, 36), A(255, 9, 7, 16), A(255, 52, 38, 84))
-        txt("ЗАДЕРЖКА", g.l + 14f, g.t + 8f, 120f, 18f, 11f, A(255, 150, 120, 200), 0)
+        val p = a.ping
+        txt("ПИНГ", g.l + 14f, g.t + 8f, 120f, 18f, 11f, A(255, 150, 120, 200), 0)
+        if (a.vstate == VState.ON && p > 0) {
+            txt("$p мс", g.r - 14f, g.t + 4f, 120f, 24f, 18f, mix(A(255, 150, 120, 200), A(255, 210, 210, 220), a.pingFade), 2)
+        } else {
+            txt("—", g.r - 14f, g.t + 4f, 120f, 24f, 18f, A(255, 110, 90, 150), 2)
+        }
         val gl = g.l + 14f
         val gr = g.r - 14f
         val gt = g.t + 38f
@@ -342,12 +343,11 @@ fun DrawScope.paintMain(a: AppState) {
             fp.lineTo(pts[n - 1].x, gb)
             fp.lineTo(pts[0].x, gb)
             fp.close()
-            drawPath(fp, vGrad(A(90, 170, 90, 255), A(0, 170, 90, 255), gt, gb))
-            drawPath(lp, A(255, 195, 125, 255), style = Stroke(2.2f, join = StrokeJoin.Round))
+            drawPath(fp, vGrad(A(70, 190, 190, 200), A(0, 190, 190, 200), gt, gb))
+            drawPath(lp, A(255, 210, 210, 220), style = Stroke(2.2f, join = StrokeJoin.Round))
             val last = pts[n - 1]
-            val pr = 3f + 2f * (0.5f + 0.5f * sin(t * 4f))
-            drawCircle(A(60, 200, 130, 255), pr + 3f, last)
-            drawCircle(WHITE, 3f, last)
+            drawCircle(A(60, 210, 210, 220), 5f, last)
+            drawCircle(WHITE, 2.6f, last)
         } else {
             txt("Подключитесь, чтобы увидеть график", g.l, gt, g.w, gb - gt, 13f, A(255, 100, 80, 140), 1, false)
         }
@@ -362,7 +362,6 @@ fun DrawScope.paintMain(a: AppState) {
         val w = b.w - pr * 4f
         val h = b.h - pr * 3f
         val active = a.splitEnabled && a.splitSel.isNotEmpty()
-        glowRR(x, y, w, h, 24f, A(255, 180, 110, 255), hv * 0.7f + (if (active) 0.25f else 0f))
         card(
             x, y, w, h, 24f,
             mix(A(255, 24, 17, 44), A(255, 42, 28, 76), hv),
@@ -374,7 +373,8 @@ fun DrawScope.paintMain(a: AppState) {
         val bx = x + 14f
         val by = y + (h - bs) / 2f
         val ba = if (active) 255 else 160
-        rrB(bx, by, bs, bs, 16f, dGrad(A(ba, 118, 52, 214), A(ba, 172, 80, 248), bx, by, bs, bs))
+        rrB(bx, by, bs, bs, 16f, dGrad(A(ba, 18, 18, 22), A(ba, 32, 32, 38), bx, by, bs, bs))
+        rrS(bx, by, bs, bs, 16f, A(ba, 206, 206, 216), 1f)
         scaled(bx + bs / 2f, by + bs / 2f, 1.25f) { iconApps(0f, 0f, WHITE) }
         val tw = w - 128f
         txt("Приложения", x + 76f, y + 11f, tw, 26f, 18f, WHITE, 0)
@@ -385,11 +385,47 @@ fun DrawScope.paintMain(a: AppState) {
         scaled(x + w - 26f, y + h / 2f, 1.1f) { iconChevron(0f, 0f, mix(A(255, 130, 108, 175), WHITE, hv)) }
     }
 
-    reveal(a, 6, L.subBtn.l, L.subBtn.t, L.outBtn.r - L.subBtn.l, L.subBtn.h) {
+    reveal(a, 6, L.subBtn.l, L.subBtn.t, L.subBtn.w, L.subBtn.h) {
         gradButton(L.subBtn, 26f, a.hvOf(Hit.GO_SUB), a.down == Hit.GO_SUB && a.hit == Hit.GO_SUB, true, "Подписка", 20f, t)
         scaled(L.subBtn.l + 38f, L.subBtn.t + L.subBtn.h / 2f, 1.4f) { iconCrown(0f, 0f, WHITE) }
+    }
 
-        val o = L.outBtn
+}
+
+fun DrawScope.paintSettings(a: AppState) {
+    val L = a.L
+    val now = System.currentTimeMillis()
+
+    reveal(a, 0, L.header.l, L.header.t, L.header.w, L.header.h) {
+        val b = L.back
+        val hv = a.hvOf(Hit.BACK)
+        drawCircle(A((40f * hv).toInt(), 190, 190, 200), 28f, Offset(b.l + 28f, b.t + 28f))
+        drawCircle(mix(A(255, 80, 80, 130), A(255, 190, 190, 200), hv), 28f, Offset(b.l + 28f, b.t + 28f), style = Stroke(1.4f))
+        val cx = b.l + 28f - hv * 1.5f
+        val cy = b.t + 28f
+        poly(mix(A(255, 170, 170, 225), WHITE, hv), 2.8f, false, cx + 4.5f, cy - 9f, cx - 4.5f, cy, cx + 4.5f, cy + 9f)
+        txt("НАСТРОЙКИ", L.header.l, L.header.t, L.header.w, L.header.h, 24f, WHITE)
+    }
+
+    reveal(a, 1, L.snowToggle.l, L.snowToggle.t, L.snowToggle.w, L.snowToggle.h) {
+        val r = L.snowToggle
+        val hv = a.hvOf(Hit.SNOW_TOGGLE)
+        val on = a.snowEnabled
+        card(r.l, r.t, r.w, r.h, 20f, A(255, 20, 14, 36), A(255, 9, 7, 16), mix(A(255, 52, 38, 84), A(255, 190, 190, 200), maxOf(hv, if (on) 0.4f else 0f)))
+        scaled(r.l + 42f, r.t + r.h / 2f, 1.25f) { iconSnow(0f, 0f, if (on) WHITE else A(255, 130, 130, 150)) }
+        txt("Снег", r.l + 72f, r.t + 20f, r.w - 190f, 28f, 19f, WHITE)
+        txt(if (on) "Включён" else "Выключен", r.l + 72f, r.t + 52f, r.w - 190f, 22f, 13f, if (on) A(255, 210, 210, 220) else A(255, 120, 100, 150))
+        val tw = 54f
+        val th = 30f
+        val tx = r.r - 20f - tw
+        val ty = r.t + (r.h - th) / 2f
+        rr(tx, ty, tw, th, th / 2f, if (on) A(255, 210, 210, 220) else A(255, 45, 45, 52))
+        val knobX = if (on) tx + tw - th / 2f else tx + th / 2f
+        drawCircle(A(255, 10, 10, 14), th / 2f - 3f, Offset(knobX, ty + th / 2f))
+    }
+
+    reveal(a, 2, L.logoutBtn.l, L.logoutBtn.t, L.logoutBtn.w, L.logoutBtn.h) {
+        val o = L.logoutBtn
         val armed = now < a.logoutArmedUntil
         val hv = a.hvOf(Hit.DO_LOGOUT)
         val pr = if (a.down == Hit.DO_LOGOUT && a.hit == Hit.DO_LOGOUT) 1f else 0f
@@ -397,7 +433,7 @@ fun DrawScope.paintMain(a: AppState) {
         val oy = o.t + pr * 1.5f
         val ow = o.w - pr * 4f
         val oh = o.h - pr * 3f
-        val base = if (armed) A(255, 235, 60, 110) else mix(A(255, 255, 125, 150), A(255, 255, 160, 180), hv)
+        val base = if (armed) A(255, 204, 122, 128) else A((160f + 70f * hv).toInt().coerceIn(0, 255), 206, 206, 216)
         rr(ox, oy, ow, oh, 26f, base.copy(alpha = if (armed) 0.28f else 0.10f + 0.10f * hv))
         rrS(ox, oy, ow, oh, 26f, base.copy(alpha = 0.8f), 1.8f)
         scaled(ox + 38f, oy + oh / 2f, 1.3f) { iconLogout(0f, 0f, base) }
@@ -427,24 +463,15 @@ fun DrawScope.paintSub(a: AppState) {
         val breathe = 0.5f + 0.5f * sin(t * 1.8f)
         val border = if (prem) mix(A(255, 120, 70, 210), A(255, 225, 160, 255), breathe)
         else mix(A(255, 52, 38, 84), A(255, 92, 66, 150), breathe)
-        if (prem) glowRR(c.l, c.t, c.w, c.h, 20f, A(255, 220, 150, 255), 0.5f + 0.5f * breathe)
         card(
             c.l, c.t, c.w, c.h, 20f,
             if (prem) A(255, 36, 24, 66) else A(255, 20, 14, 36),
             if (prem) A(255, 16, 10, 32) else A(255, 9, 7, 16),
             border, if (prem) 1.6f else 1f
         )
-        val sp = (t * (if (prem) 0.2f else 0.12f)) % 1.7f - 0.35f
-        shimmer(rrPath(c.l, c.t, c.w, c.h, 20f), c.t, c.h, c.l + sp * c.w, 40f, if (prem) 0.11f else 0.055f)
-
         val icx = c.l + 46f
         val icy = c.t + c.h / 2f + sin(t * 2f) * 1.5f
         val ir = 28f
-        if (prem) {
-            for (i in 2 downTo 1) {
-                drawCircle(A(((30 / i) * (0.5f + 0.5f * breathe)).toInt(), 220, 150, 255), ir, Offset(icx, icy), style = Stroke(2f + i * 3f))
-            }
-        }
         drawCircle(
             dGrad(
                 if (prem) A(255, 190, 120, 255) else A(255, 40, 32, 60),
@@ -511,9 +538,6 @@ fun DrawScope.paintSub(a: AppState) {
         if (prog > 0.01f) {
             val fw = max(bh, bw * prog)
             rrB(bx, by, fw, bh, 4f, hGrad(A(255, 120, 60, 230), A(255, 215, 125, 255), bx, bx + fw))
-            val sp = (t * 0.5f) % 1.6f - 0.3f
-            shimmer(rrPath(bx, by, fw, bh, 4f), by, bh, bx + sp * fw, 24f, 0.27f)
-            drawCircle(A((50f + 30f * sin(t * 3f)).toInt(), 215, 125, 255), 10f, Offset(bx + fw, by + bh / 2f))
         }
         clipPath(rrPath(bx, by, bw, bh, 4f)) {
             for (i in 1 until 30) {
@@ -534,7 +558,6 @@ fun DrawScope.paintSub(a: AppState) {
             val ph = rc.h
             val pl = PLANS[i]
 
-            glowRR(px, py, pw, ph, 18f, A(255, 180, 110, 255), sel + hv * 0.3f)
             card(
                 px, py, pw, ph, 18f,
                 mix(A(255, 20, 14, 36), A(255, 42, 28, 76), sel),
@@ -609,7 +632,6 @@ fun DrawScope.paintApps(a: AppState) {
         val b = L.appsMaster
         val on = a.splitEnabled
         val hv = a.hvOf(Hit.APPS_MASTER)
-        glowRR(b.l, b.t, b.w, b.h, 20f, A(255, 180, 110, 255), if (on) 0.5f else hv * 0.4f)
         card(
             b.l, b.t, b.w, b.h, 20f,
             mix(A(255, 20, 14, 36), A(255, 34, 22, 60), hv),
@@ -633,7 +655,6 @@ fun DrawScope.paintApps(a: AppState) {
         rrS(tx, ty, tw, th, th / 2f, if (on) A(255, 220, 150, 255) else A(255, 70, 54, 110), 1.2f)
         val knobX = tx + th / 2f + (tw - th) * prog
         drawCircle(WHITE, 12f, Offset(knobX, ty + th / 2f))
-        if (on) drawCircle(A(60, 255, 255, 255), 16f, Offset(knobX, ty + th / 2f))
     }
 
     if (!a.splitEnabled) {
@@ -720,7 +741,6 @@ fun DrawScope.paintApps(a: AppState) {
             rrS(tx, ty, tw, th, th / 2f, if (enabled) A(255, 220, 150, 255) else A(255, 70, 54, 110), 1.2f)
             val knobX = tx + th / 2f + (tw - th) * prog2
             drawCircle(WHITE, 11f, Offset(knobX, ty + th / 2f))
-            if (enabled) drawCircle(A(60, 255, 255, 255), 15f, Offset(knobX, ty + th / 2f))
         }
     }
 
@@ -744,7 +764,6 @@ fun DrawScope.paintApps(a: AppState) {
             val y = b.t + pr * 1.5f
             val w = b.w - pr * 4f
             val h = b.h - pr * 3f
-            glowRR(x, y, w, h, 22f, A(255, 190, 100, 255), hv)
             rrB(x, y, w, h, 22f, dGrad(mix(A(255, 118, 52, 214), A(255, 150, 82, 244), hv), mix(A(255, 172, 80, 248), A(255, 214, 118, 255), hv), x, y, w, h))
             rrS(x, y, w, h, 22f, A(70, 255, 255, 255))
             txt("ПРИМЕНИТЬ И ПЕРЕПОДКЛЮЧИТЬ", x, y, w, h, 16f, WHITE)

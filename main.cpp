@@ -56,15 +56,15 @@ static const long long PERIOD_SEC = 30LL * 86400LL;
 static const ULONG64   GB = 1024ULL * 1024ULL * 1024ULL;
 
 struct Plan { int months; int days; int price; const wchar_t* code; };
-static const Plan PLANS[3] = { {1, 30, 199, L"1m"}, {3, 90, 499, L"3m"}, {12, 365, 1690, L"12m"} };
+static const Plan PLANS[3] = { {1, 30, 179, L"1m"}, {3, 90, 449, L"3m"}, {12, 365, 1520, L"12m"} };
 static const int BASE_PRICE = 199;
 
 enum State { ST_OFF, ST_CONNECTING, ST_ON };
-enum ScreenState { SCR_LOGIN, SCR_REGISTER, SCR_MAIN, SCR_SUB };
+enum ScreenState { SCR_LOGIN, SCR_REGISTER, SCR_MAIN, SCR_SUB, SCR_SETTINGS };
 
 enum Hit {
     H_NONE = 0, H_CLOSE, H_MIN, H_CHIP, H_MENU_SUB, H_MENU_OUT, H_CONNECT, H_EDIT_AVATAR,
-    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK, H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_COUNT
+    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK, H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_SETTINGS, H_SNOW, H_COUNT
 };
 
 struct Particle { float x, y, r, speed, phase, alpha; };
@@ -96,6 +96,7 @@ static ULONGLONG g_keyLock = 0;
 static Hit   g_hit = H_NONE, g_down = H_NONE;
 static float g_hv[H_COUNT] = {};
 static bool  g_tracking = false, g_closing = false, g_menuOpen = false;
+static bool  g_snowEnabled = true;
 static int   g_selPlan = 1;
 static float g_planSel[3] = { 0.f, 1.f, 0.f };
 static float g_focus[3] = { 1.f, 0.f, 0.f };
@@ -124,7 +125,7 @@ static std::wstring g_xrayCfgPath;
 static std::wstring g_hevCfgPath;
 static int g_socksPort = 10808;
 
-static const wchar_t* TUNNEL_NAME = L"NullVPN";
+static const wchar_t* TUNNEL_NAME = L"GloamVPN";
 static const wchar_t* XRAY_PROC_NAME = L"xray.exe";
 static const wchar_t* HEV_PROC_NAME = L"hev-socks5-tunnel.exe";
 static const wchar_t* XRAY_CFG = L"vless.json";
@@ -150,6 +151,14 @@ static std::wstring ExeDir() {
     GetModuleFileNameW(nullptr, b, MAX_PATH);
     std::wstring s = b;
     return s.substr(0, s.find_last_of(L"\\/"));
+}
+
+static std::wstring SnowPath() { return ExeDir() + L"\\snow_off.dat"; }
+static bool LoadSnow() { return GetFileAttributesW(SnowPath().c_str()) == INVALID_FILE_ATTRIBUTES; }
+static void SaveSnow(bool on) {
+    if (on) { DeleteFileW(SnowPath().c_str()); return; }
+    HANDLE h = CreateFileW(SnowPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(h, "OFF", 3, &w, nullptr); CloseHandle(h); }
 }
 
 static long long NowUnix() { return (long long)time(nullptr); }
@@ -198,8 +207,10 @@ static std::wstring ToHex(const BYTE* d, size_t n) {
     return s;
 }
 
+
 static std::wstring DataPath(const wchar_t* name) { return ExeDir() + L"\\" + name; }
 
+// ===================== сервер: API, токен, устройство =====================
 static const wchar_t* API_HOST = L"45.9.117.198";
 static const INTERNET_PORT API_PORT = 8443;
 static const char* API_PIN = "81febbdfd68746198029a1633b5d6b45692f5658da439f5d88a4ded34e87db3f";
@@ -211,7 +222,7 @@ static bool g_authBusy = false, g_keyBusy = false, g_refreshing = false;
 static void ForceLogout(const std::wstring& msg);
 static void KeyResult(bool ok, const std::wstring& msg);
 
-static void SaveCurrent() {}
+static void SaveCurrent() {}   // данные аккаунта теперь на сервере
 
 static std::string Utf8(const std::wstring& w) {
     if (w.empty()) return "";
@@ -282,7 +293,7 @@ struct ApiRes { bool ok = false; int code = 0; std::string body; std::wstring er
 
 static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string& token, const std::string& body) {
     ApiRes r;
-    HINTERNET s = WinHttpOpen(L"NullVPN/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    HINTERNET s = WinHttpOpen(L"GloamVPN/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
     if (!s) return r;
     WinHttpSetTimeouts(s, 8000, 8000, 15000, 15000);
     HINTERNET c = WinHttpConnect(s, API_HOST, API_PORT, 0);
@@ -295,7 +306,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
         return q;
     };
     if (c) {
-
+        // пробный запрос без секретов: проверяем пин сертификата
         HINTERNET pr = open(L"GET", L"/");
         bool pinned = pr && WinHttpSendRequest(pr, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && PinOk(pr);
         if (pr) WinHttpCloseHandle(pr);
@@ -331,6 +342,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
     return r;
 }
 
+// выполнить функцию в UI-потоке
 static void UiPost(std::function<void()> f) {
     PostMessageW(g_hWnd, WM_APP_UI, 0, (LPARAM)new std::function<void()>(std::move(f)));
 }
@@ -347,6 +359,7 @@ static std::wstring ReadLineFile(const std::wstring& path) {
     return s;
 }
 
+// аватар хранится локально, путь к картинке привязан к логину
 static std::wstring AvatarFile(const std::wstring& u) {
     std::string b = Utf8(u);
     for (auto& ch : b) ch = (char)tolower((unsigned char)ch);
@@ -358,6 +371,7 @@ static void SaveAvatarPath() {
     if (f) { fputws(g_acc.avatar.c_str(), f); fclose(f); }
 }
 
+// постоянный id устройства: сервер создаёт под него отдельный WireGuard-пир
 static std::string DeviceId() {
     std::wstring p = DataPath(L"device.dat");
     std::wstring s = ReadLineFile(p);
@@ -602,11 +616,11 @@ static void DrawAvatar(Graphics& g, float cx, float cy, float r) {
 static void DrawLogo(Graphics& g, float x, float y, float sz) {
     GraphicsPath lp;
     RoundRectPath(lp, x, y, sz, sz, sz * 0.3f);
-    LinearGradientBrush lb(RectF(x, y, sz, sz), Color(255, 190, 120, 255),
-        Color(255, 100, 45, 205), LinearGradientModeForwardDiagonal);
+    LinearGradientBrush lb(RectF(x, y, sz, sz), Color(255, 28, 28, 32),
+        Color(255, 10, 10, 13), LinearGradientModeForwardDiagonal);
     g.FillPath(&lb, &lp);
     Font f(g_ff, sz * 0.62f, FontStyleBold, UnitPixel);
-    Txt(g, L"N", &f, RectF(x, y, sz, sz), Color(255, 255, 255, 255));
+    Txt(g, L"G", &f, RectF(x, y, sz, sz), Color(255, 255, 255, 255));
 }
 
 static HICON MakeIcon(int size) {
@@ -624,6 +638,9 @@ static HICON MakeIcon(int size) {
 }
 
 static RECT BtnRect() { int w = 300, h = 76; int x = (W - w) / 2; return { x, 262, x + w, 262 + h }; }
+static RECT SettingsRect() { return { W / 2 - 18, 150, W / 2 + 18, 186 }; }
+static RECT SnowRect() { return { 40, 126, 480, 222 }; }
+static RECT LogoutRect() { return { 110, 428, 410, 474 }; }
 static RECT CloseRect() { return { W - 50, 8, W - 14, 36 }; }
 static RECT MinRect() { return { W - 92, 8, W - 56, 36 }; }
 static RECT EditAvatarRect() { return { W / 2 + 22, 100 + 22, W / 2 + 52, 100 + 52 }; }
@@ -632,7 +649,7 @@ static RECT RegBtnRect() { return { 110, 460, 410, 490 }; }
 static RECT FieldUserRect() { return { 110, 230, 410, 280 }; }
 static RECT FieldPassRect() { return { 110, 300, 410, 350 }; }
 static RECT ChipRect() { return { W - 266, 8, W - 98, 36 }; }
-static RECT MenuPanelRect() { return { W - 14 - 190, TITLE_H + 2, W - 14, TITLE_H + 2 + 6 + 2 * 44 + 6 }; }
+static RECT MenuPanelRect() { return { W - 14 - 190, TITLE_H + 2, W - 14, TITLE_H + 2 + 6 + 44 + 6 }; }
 static RECT MenuItemRect(int i) {
     RECT p = MenuPanelRect();
     int top = p.top + 6 + i * 44;
@@ -658,13 +675,16 @@ static Hit HitTest(POINT p) {
         if (In(FieldPassRect(), p)) return H_FIELD_PASS;
         break;
     case SCR_MAIN:
-        if (g_menuOpen) {
-            if (In(MenuItemRect(0), p)) return H_MENU_SUB;
-            if (In(MenuItemRect(1), p)) return H_MENU_OUT;
-        }
+        if (g_menuOpen && In(MenuItemRect(0), p)) return H_MENU_SUB;
+        if (In(SettingsRect(), p)) return H_SETTINGS;
         if (In(ChipRect(), p)) return H_CHIP;
         if (In(BtnRect(), p)) return H_CONNECT;
         if (In(EditAvatarRect(), p)) return H_EDIT_AVATAR;
+        break;
+    case SCR_SETTINGS:
+        if (In(BackRect(), p)) return H_BACK;
+        if (In(SnowRect(), p)) return H_SNOW;
+        if (In(LogoutRect(), p)) return H_MENU_OUT;
         break;
     case SCR_SUB:
         if (In(BackRect(), p)) return H_BACK;
@@ -804,9 +824,9 @@ static bool StartHiddenProcess(const std::wstring& exe, const std::wstring& args
 }
 
 static int DetectSocksPort(const std::string& cfg, int fallback) {
-
+    // server sends xray JSON with inbound port 10808 by contract
     try {
-
+        // tiny parse: look for "port":10808 in inbounds
         size_t p = cfg.find("\"inbounds\"");
         if (p == std::string::npos) p = 0;
         size_t q = cfg.find("\"port\"", p);
@@ -834,7 +854,7 @@ static std::string BuildHevConfig(int socksPort) {
     char b[1024];
     sprintf_s(b,
         "tunnel:\n"
-        "  name: NullVPN\n"
+        "  name: GloamVPN\n"
         "  mtu: 8500\n"
         "  ipv4: 10.10.0.2\n"
         "  ipv6: 'fc00::2'\n"
@@ -920,7 +940,7 @@ static void ConnectWorker() {
                 if (!ok) Sleep(400);
             }
             if (!ok) {
-
+                // don't hard-fail: tunnel may still be up but ICMP blocked; require process liveness
                 ok = ProcessAlive(g_xrayProc) && ProcessAlive(g_hevProc);
             }
             if (!ok) { err = 5; StopTunnel(); }
@@ -1108,12 +1128,14 @@ static void PasteInto(std::wstring& target, size_t maxLen) {
     CloseClipboard();
 }
 
+
 static void KeyResult(bool ok, const std::wstring& msg) {
     g_keyMsgOk = ok;
     g_keyMsg = msg;
     g_keyMsgT = 6.f;
     if (!ok) g_keyShake = 1.f;
 }
+
 
 static void AddKeyChar(wchar_t c) {
     c = (wchar_t)towupper(c);
@@ -1148,6 +1170,11 @@ static void Activate(Hit h) {
     case H_CHIP:  g_menuOpen = !g_menuOpen; break;
     case H_MENU_SUB: GoTo(SCR_SUB); break;
     case H_MENU_OUT: g_menuOpen = false; Logout(); break;
+    case H_SETTINGS: GoTo(SCR_SETTINGS); break;
+    case H_SNOW:
+        g_snowEnabled = !g_snowEnabled;
+        SaveSnow(g_snowEnabled);
+        break;
     case H_CONNECT: g_rip = 0.001f; ToggleConnection(); break;
     case H_EDIT_AVATAR: SelectAvatar(); break;
     case H_LOGIN: SubmitAuth(); break;
@@ -1198,11 +1225,10 @@ static void Update(float dt) {
     if (!g_acc.user.empty() && now - g_lastSave >= 15000) { g_lastSave = now; RefreshMe(); }
     if (g_state != ST_ON) { g_downSpeed *= 0.9f; g_upSpeed *= 0.9f; }
 
-    float speedMul = 1.f + g_conn * 1.6f;
     for (auto& p : g_particles) {
-        p.y -= p.speed * speedMul * dt;
-        p.x += sinf(g_time * 0.8f + p.phase) * 10.f * dt;
-        if (p.y < -5.f) { p.y = (float)H + 5.f; p.x = (float)(std::rand() % W); }
+        p.y += p.speed * dt;
+        p.x += sinf(g_time * 0.22f + p.phase) * 6.f * dt;
+        if (p.y > H + 5.f) { p.y = -5.f; p.x = (float)(std::rand() % W); }
     }
 
     if (g_closing) {
@@ -1246,32 +1272,15 @@ static void DrawWinButton(Graphics& g, RECT r, float hv, bool close) {
 }
 
 static void PaintBackground(Graphics& g) {
-    const float t = g_time, conn = g_conn;
-    LinearGradientBrush bg(RectF(0.f, 0.f, (REAL)W, (REAL)H), Color(255, 12, 8, 24), Color(255, 2, 1, 6), LinearGradientModeVertical);
+    LinearGradientBrush bg(RectF(0.f, 0.f, (REAL)W, (REAL)H), Color(255, 8, 8, 10), Color(255, 3, 3, 4), LinearGradientModeVertical);
     g.FillRectangle(&bg, 0, 0, W, H);
 
-    auto glow = [&](float gx, float gy, float rx, float ry, Color c) {
-        GraphicsPath gp;
-        gp.AddEllipse(gx - rx, gy - ry, rx * 2.f, ry * 2.f);
-        PathGradientBrush pg(&gp);
-        pg.SetCenterColor(c);
-        Color sc(0, c.GetR(), c.GetG(), c.GetB());
-        int cnt = 1;
-        pg.SetSurroundColors(&sc, &cnt);
-        g.FillPath(&pg, &gp);
-    };
-    float drift = sinf(t * 0.35f) * 18.f;
-    glow(W / 2.f + drift, 110.f, 280.f, 220.f, Color((BYTE)(30.f + 40.f * conn), 130, 60, 230));
-    if (conn > 0.02f && g_screen == SCR_MAIN)
-        glow(W / 2.f - drift, 300.f, 250.f, 130.f, Color((BYTE)(42.f * conn), 170, 90, 255));
-    if (g_screen == SCR_SUB)
-        glow(W / 2.f - drift, 190.f, 260.f, 130.f, Color((BYTE)(IsPremium() ? 40 : 22), IsPremium() ? 225 : 150, IsPremium() ? 160 : 90, 255));
-
-    for (auto& p : g_particles) {
-        float tw = 0.5f + 0.5f * sinf(t * 1.4f + p.phase);
-        BYTE pa = (BYTE)(110.f * p.alpha * (0.3f + 0.7f * tw) * (0.55f + 0.45f * conn));
-        SolidBrush pb(Color(pa, 200, 150, 255));
-        g.FillEllipse(&pb, p.x - p.r, p.y - p.r, p.r * 2.f, p.r * 2.f);
+    if (g_snowEnabled) {
+        for (auto& p : g_particles) {
+            BYTE pa = (BYTE)(255.f * p.alpha);
+            SolidBrush pb(Color(pa, 210, 210, 220));
+            g.FillEllipse(&pb, p.x - p.r, p.y - p.r, p.r * 2.f, p.r * 2.f);
+        }
     }
 }
 
@@ -1280,7 +1289,7 @@ static void PaintTitleBar(Graphics& g) {
     g.DrawLine(&sep, 18, TITLE_H - 1, W - 18, TITLE_H - 1);
 
     DrawLogo(g, 14.f, 11.f, 22.f);
-    Txt(g, L"NULL VPN", g_fBar, RectF(46, 0, 200, (REAL)TITLE_H), Color(255, 215, 190, 255), StringAlignmentNear);
+    Txt(g, L"GLOAM VPN", g_fBar, RectF(46, 0, 200, (REAL)TITLE_H), Color(255, 210, 210, 220), StringAlignmentNear);
 
     if (g_screen == SCR_MAIN) {
         RECT cr2 = ChipRect();
@@ -1457,64 +1466,62 @@ static void PaintMain(Graphics& g) {
     const float t = g_time, conn = g_conn;
     const ULONGLONG now = GetTickCount64();
     const bool prem = IsPremium();
-
+    const Color silver(255, 210, 210, 220);
+    const Color dim(255, 130, 130, 145);
     float acx = W / 2.f, acy = 100.f, ar = 38.f;
 
     {
         Reveal rv(g, 0, RectF(100.f, 52.f, 320.f, 134.f));
-        float pulse = 0.5f + 0.5f * sinf(t * 2.f);
-        Color ringc = LerpC(Color(255, 70, 50, 100), Color(255, 190, 110, 255), conn);
-
-        if (conn > 0.05f) {
-            for (int i = 3; i >= 1; i--) {
-                Pen gp(Color((BYTE)(conn * (30.f / i) * (0.6f + 0.4f * pulse)), 190, 110, 255), 2.f + i * 3.f);
-                g.DrawEllipse(&gp, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f);
-            }
-        }
-
         if (g_avatarBitmap) {
             DrawAvatar(g, acx, acy, ar);
         }
         else {
             GraphicsPath disc;
             disc.AddEllipse(acx - ar, acy - ar, ar * 2.f, ar * 2.f);
-            LinearGradientBrush db(RectF(acx - ar, acy - ar, ar * 2.f, ar * 2.f), Color(255, 30, 18, 50), Color(255, 8, 5, 16), LinearGradientModeVertical);
+            LinearGradientBrush db(RectF(acx - ar, acy - ar, ar * 2.f, ar * 2.f), Color(255, 28, 28, 32), Color(255, 10, 10, 13), LinearGradientModeVertical);
             g.FillPath(&db, &disc);
             g.SetClip(&disc);
-            SolidBrush sil(LerpC(Color(255, 78, 58, 115), Color(255, 165, 110, 235), conn));
+            SolidBrush sil(Color(255, 150, 150, 165));
             g.FillEllipse(&sil, acx - 13.f, acy - 22.f, 26.f, 26.f);
             g.FillEllipse(&sil, acx - 28.f, acy + 8.f, 56.f, 46.f);
             g.ResetClip();
         }
-
-        Pen ring(ringc, 2.5f);
+        Pen ring(silver, 2.2f);
         g.DrawEllipse(&ring, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f);
-
         if (g_state != ST_OFF) {
-            Pen arc(Color(255, 235, 180, 255), 2.5f);
+            Pen arc(Color(255, 190, 190, 200), 2.f);
             arc.SetStartCap(LineCapRound);
             arc.SetEndCap(LineCapRound);
-            g.DrawArc(&arc, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f, fmodf(t * (g_state == ST_CONNECTING ? 420.f : 150.f), 360.f), 80.f);
+            g.DrawArc(&arc, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f, fmodf(t * 18.f, 360.f), 52.f);
         }
 
-        float dx = acx + ar * 0.74f, dy = acy + ar * 0.74f;
-        SolidBrush blk(Color(255, 0, 0, 0));
-        g.FillEllipse(&blk, dx - 9.f, dy - 9.f, 18.f, 18.f);
-        Color dc = g_state == ST_ON ? Color(255, 110, 235, 160) : (g_state == ST_CONNECTING ? Color(255, 230, 190, 90) : Color(255, 110, 90, 140));
-        SolidBrush dcb(dc);
-        g.FillEllipse(&dcb, dx - 6.f, dy - 6.f, 12.f, 12.f);
-
         RECT ear = EditAvatarRect();
-        float eacx = (ear.left + ear.right) / 2.f, eacy = (ear.top + ear.bottom) / 2.f;
+        float eacx = (float)(ear.left + ear.right) / 2.f, eacy = (float)(ear.top + ear.bottom) / 2.f;
         float eh = g_hv[H_EDIT_AVATAR];
-        SolidBrush eb(LerpC(Color(255, 140, 60, 220), Color(255, 180, 80, 255), eh));
-        float er = (ear.right - ear.left) / 2.f + eh * 1.5f;
+        SolidBrush eb(Color(255, (BYTE)(120.f + 60.f * eh), 120.f, 135.f));
+        float er = (float)(ear.right - ear.left) / 2.f + eh * 1.5f;
         g.FillEllipse(&eb, eacx - er, eacy - er, er * 2.f, er * 2.f);
         Pen ep(Color(255, 255, 255, 255), 2.f);
         g.DrawRectangle(&ep, eacx - 5.f, eacy - 4.f, 10.f, 8.f);
         g.DrawRectangle(&ep, eacx - 2.f, eacy - 7.f, 4.f, 3.f);
 
-        Txt(g, g_acc.user.c_str(), g_fBrand, RectF(0, 142, (REAL)W, 40), Color(255, 255, 255, 255));
+        RECT sr2 = SettingsRect();
+        float sx = (float)sr2.left, sy = (float)sr2.top;
+        float sw = (float)(sr2.right - sr2.left), sh = (float)(sr2.bottom - sr2.top);
+        float shv = g_hv[H_SETTINGS];
+        GraphicsPath sgp;
+        RoundRectPath(sgp, sx, sy, sw, sh, sh / 2.f);
+        SolidBrush sbg(Color(255, (BYTE)(30.f + 30.f * shv), 30.f, 36.f));
+        g.FillPath(&sbg, &sgp);
+        Pen spt(Color(255, (BYTE)(150.f + 70.f * shv), 210.f, 220.f), 1.2f);
+        g.DrawPath(&spt, &sgp);
+        Pen sl(Color(255, 210, 210, 220), 1.5f);
+        for (int i = -1; i <= 1; i++) {
+            float ly = sy + sh / 2.f + i * 5.f;
+            g.DrawLine(&sl, sx + 9.f, ly, sx + sw - 9.f, ly);
+            SolidBrush db(Color(255, 210, 210, 220));
+            g.FillEllipse(&db, sx + sw / 2.f + i * 5.f - 2.f, ly - 2.f, 4.f, 4.f);
+        }
     }
 
     bool showErr = g_errMsg && now < g_errUntil;
@@ -1522,9 +1529,9 @@ static void PaintMain(Graphics& g) {
     const WCHAR* st = showErr ? g_errMsg
         : (g_state == ST_ON ? (noReply ? L"НЕТ ОТВЕТА" : L"ЗАЩИЩЕНО")
             : (g_state == ST_CONNECTING ? L"ПОДКЛЮЧЕНИЕ" : (prem ? L"НЕ ПОДКЛЮЧЕНО" : L"НУЖНА ПОДПИСКА")));
-    Color tc = showErr ? Color(255, 255, 120, 145)
-        : (g_state == ST_ON ? (noReply ? Color(255, 240, 200, 90) : Color(255, 200, 255, 220))
-            : (prem || g_state == ST_CONNECTING ? Color(255, 170, 140, 215) : Color(255, 240, 200, 110)));
+    Color tc = showErr ? Color(255, 204, 122, 128)
+        : (g_state == ST_ON ? (noReply ? Color(255, 240, 200, 90) : silver)
+            : (prem || g_state == ST_CONNECTING ? Color(255, 170, 170, 190) : Color(255, 200, 170, 140)));
     {
         Reveal rv(g, 1, RectF(120.f, 184.f, 280.f, 38.f));
         RectF sbnd;
@@ -1546,47 +1553,16 @@ static void PaintMain(Graphics& g) {
     {
         Reveal rv(g, 2, RectF(70.f, 246.f, 380.f, 108.f));
         RECT br = BtnRect();
-        float bcx = (br.left + br.right) / 2.f, bcy = (br.top + br.bottom) / 2.f;
+        float bcx = (float)(br.left + br.right) / 2.f, bcy = (float)(br.top + br.bottom) / 2.f;
         float hover = g_hv[H_CONNECT];
-        float scale = 1.f + hover * 0.04f - g_press * 0.06f;
+        float scale = 1.f + hover * 0.03f - g_press * 0.05f;
         float bw = 300.f * scale, bh = 76.f * scale;
-        float bx = bcx - bw / 2.f, by = bcy - bh / 2.f;
-
-        if (conn > 0.02f) {
-            for (int k = 0; k < 3; k++) {
-                float ph = fmodf(t * 0.45f + k / 3.f, 1.f);
-                float e = ph * 55.f;
-                GraphicsPath rp;
-                RoundRectPath(rp, bx - e, by - e, bw + 2 * e, bh + 2 * e, bh / 2.f + e);
-                Pen rpn(Color((BYTE)((1.f - ph) * (1.f - ph) * 110.f * conn), 200, 120, 255), 2.f);
-                g.DrawPath(&rpn, &rp);
-            }
-        }
-        if (g_rip > 0.f) {
-            float e = Ease(g_rip) * 38.f;
-            GraphicsPath rp;
-            RoundRectPath(rp, bx - e, by - e, bw + 2 * e, bh + 2 * e, bh / 2.f + e);
-            Pen rpn(Color((BYTE)((1.f - g_rip) * 160.f), 235, 190, 255), 2.f);
-            g.DrawPath(&rpn, &rp);
-        }
-
+        float bx = bcx - bw / 2.f + g_press * 2.f, by = bcy - bh / 2.f + g_press * 1.f;
         GraphicsPath bp;
         RoundRectPath(bp, bx, by, bw, bh, bh / 2.f);
-        Color c1 = LerpC(LerpC(Color(255, 88, 36, 165), Color(255, 150, 64, 238), conn), Color(255, 175, 120, 255), hover * 0.25f);
-        Color c2 = LerpC(LerpC(Color(255, 128, 62, 208), Color(255, 222, 98, 255), conn), Color(255, 210, 150, 255), hover * 0.25f);
-        LinearGradientBrush body(RectF(bx, by, bw, bh), c1, c2, LinearGradientModeForwardDiagonal);
+        LinearGradientBrush body(RectF(bx, by, bw, bh), Color(255, 17, 17, 20), Color(255, 30, 30, 36), LinearGradientModeForwardDiagonal);
         g.FillPath(&body, &bp);
-
-        g.SetClip(&bp);
-        float sp = fmodf(t * (g_state == ST_CONNECTING ? 1.1f : 0.3f), 1.8f) - 0.4f;
-        float sx = bx + sp * bw;
-        LinearGradientBrush s1(PointF(sx, 0), PointF(sx + 45.f, 0), Color(0, 255, 255, 255), Color(55, 255, 255, 255));
-        LinearGradientBrush s2(PointF(sx + 45.f, 0), PointF(sx + 90.f, 0), Color(55, 255, 255, 255), Color(0, 255, 255, 255));
-        g.FillRectangle(&s1, sx, by, 45.f, bh);
-        g.FillRectangle(&s2, sx + 45.f, by, 45.f, bh);
-        g.ResetClip();
-
-        Pen edge(Color(70, 255, 255, 255), 1.2f);
+        Pen edge(Color(255, (BYTE)(150.f + 70.f * hover), 210.f, 220.f), 1.2f);
         g.DrawPath(&edge, &bp);
 
         const WCHAR* base = !prem && g_state == ST_OFF ? L"ОФОРМИТЬ ПОДПИСКУ"
@@ -1596,28 +1572,26 @@ static void PaintMain(Graphics& g) {
         float total = 22.f + 12.f + bound.Width;
         float icx = bcx - total / 2.f + 11.f;
         float tx = icx + 11.f + 12.f;
-
         Pen ip(Color(255, 255, 255, 255), 2.4f);
         ip.SetStartCap(LineCapRound);
         ip.SetEndCap(LineCapRound);
         if (g_state == ST_CONNECTING) {
-            g.DrawArc(&ip, icx - 9.f, bcy - 9.f, 18.f, 18.f, fmodf(t * 420.f, 360.f), 260.f);
+            g.DrawArc(&ip, icx - 9.f, bcy - 9.f, 18.f, 18.f, fmodf(t * 150.f, 360.f), 300.f);
         }
         else if (!prem && g_state == ST_OFF) {
-            GraphicsState s = g.Save();
+            GraphicsState gs0 = g.Save();
             g.TranslateTransform(icx, bcy);
             g.ScaleTransform(1.25f, 1.25f);
             IconCrown(g, 0.f, 0.f, Color(255, 255, 255, 255));
-            g.Restore(s);
+            g.Restore(gs0);
         }
         else {
             g.DrawArc(&ip, icx - 9.f, bcy - 9.f, 18.f, 18.f, 300.f, 300.f);
             g.DrawLine(&ip, icx, bcy - 11.f, icx, bcy - 1.f);
         }
-
         WCHAR label[40];
         if (g_state == ST_CONNECTING) {
-            int dots = ((int)(t * 3.f)) % 4;
+            int dots = ((int)(t * 2.f)) % 4;
             swprintf_s(label, L"%s%s", base, dots == 0 ? L"" : (dots == 1 ? L"." : (dots == 2 ? L".." : L"...")));
         }
         else {
@@ -1630,49 +1604,37 @@ static void PaintMain(Graphics& g) {
         Reveal rv(g, 3, RectF(100.f, 352.f, 320.f, 60.f));
         WCHAR buf[32];
         if (g_state == ST_ON) {
-            int s = (int)((now - g_connectedAt) / 1000);
-            swprintf_s(buf, L"%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+            int ss = (int)((now - g_connectedAt) / 1000);
+            swprintf_s(buf, L"%02d:%02d:%02d", ss / 3600, (ss / 60) % 60, ss % 60);
         }
         else {
             swprintf_s(buf, L"--:--:--");
         }
-        Color tc2 = LerpC(Color(255, 95, 72, 130), Color(255, 220, 195, 255), conn);
-        Txt(g, buf, g_fTimer, RectF(0, 356, (REAL)W, 34), tc2);
-        Txt(g, L"ВРЕМЯ СЕССИИ", g_fSmall, RectF(0, 390, (REAL)W, 18), Color(255, 105, 82, 145));
+        Txt(g, buf, g_fTimer, RectF(0, 352, (REAL)W, 34), silver);
+        Txt(g, L"ВРЕМЯ СЕССИИ", g_fSmall, RectF(0, 390, (REAL)W, 18), dim);
     }
 
     {
-        Reveal rv(g, 4, RectF(36.f, 436.f, 448.f, 148.f));
-        float cx0 = 40.f, cy0 = 440.f, cw = (float)W - 80.f, ch = 140.f;
-        Card(g, cx0, cy0, cw, ch, 18.f, Color(255, 20, 14, 36), Color(255, 9, 7, 16), Color(255, 52, 38, 84));
-
-        Txt(g, L"PING", g_fSmall, RectF(cx0 + 20.f, cy0 + 12.f, 60.f, 28.f), Color(255, 150, 120, 200), StringAlignmentNear);
-
-        if (g_state == ST_ON) {
-            WCHAR sb[32];
-            float sx0 = cx0 + 84.f, sy0 = cy0 + 26.f;
-            IconArrow(g, sx0, sy0, false, Color(255, 120, 230, 160));
-            FmtSpeed(g_downSpeed, sb, 32);
-            Txt(g, sb, g_fSmall, RectF(sx0 + 8.f, cy0 + 12.f, 84.f, 28.f), Color(255, 215, 200, 245), StringAlignmentNear);
-            IconArrow(g, sx0 + 102.f, sy0, true, Color(255, 200, 140, 255));
-            FmtSpeed(g_upSpeed, sb, 32);
-            Txt(g, sb, g_fSmall, RectF(sx0 + 110.f, cy0 + 12.f, 84.f, 28.f), Color(255, 215, 200, 245), StringAlignmentNear);
-        }
-
+        Reveal rv(g, 4, RectF(36.f, 416.f, 448.f, 22.f));
+        WCHAR pbuf[48];
         if (g_state == ST_ON && g_ping > 0) {
-            int p = g_ping;
-            Color pc = p < 80 ? Color(255, 120, 230, 160) : (p < 150 ? Color(255, 240, 200, 90) : Color(255, 240, 90, 120));
-            Color shown = LerpC(Color(255, 150, 120, 200), pc, g_pingFade);
-            WCHAR pbuf[32];
-            swprintf_s(pbuf, L"%d ms", p);
-            Txt(g, pbuf, g_fPing, RectF(cx0 + cw - 150.f, cy0 + 8.f, 130.f, 34.f), shown, StringAlignmentFar);
+            swprintf_s(pbuf, L"ПИНГ  %d мс", g_ping);
+            Txt(g, pbuf, g_fSmall, RectF(0.f, 416.f, (REAL)W, 22.f),
+                LerpC(Color(255, 150, 150, 165), silver, g_pingFade));
         }
         else {
-            Txt(g, L"---", g_fPing, RectF(cx0 + cw - 150.f, cy0 + 8.f, 130.f, 34.f), Color(255, 110, 90, 150), StringAlignmentFar);
+            Txt(g, L"ПИНГ  —", g_fSmall, RectF(0.f, 416.f, (REAL)W, 22.f), Color(255, 110, 90, 150));
         }
+    }
 
-        float gl = cx0 + 20.f, gr = cx0 + cw - 20.f, gt = cy0 + 52.f, gb = cy0 + ch - 18.f;
-        Pen grid(Color(255, 24, 16, 38), 1.f);
+    {
+        Reveal rv(g, 5, RectF(36.f, 440.f, 448.f, 148.f));
+        float cx0 = 40.f, cy0 = 440.f, cw = (float)W - 80.f, ch = 140.f;
+        Card(g, cx0, cy0, cw, ch, 18.f, Color(255, 20, 20, 28), Color(255, 9, 9, 13), Color(255, 60, 60, 72));
+        Txt(g, L"ГРАФИК ПИНГА", g_fSmall, RectF(cx0 + 20.f, cy0 + 10.f, 200.f, 24.f), dim, StringAlignmentNear);
+
+        float gl = cx0 + 20.f, gr = cx0 + cw - 20.f, gt = cy0 + 46.f, gb = cy0 + ch - 18.f;
+        Pen grid(Color(255, 24, 24, 34), 1.f);
         for (int i = 0; i < 3; i++) {
             float y = gt + (gb - gt) * i / 2.f;
             g.DrawLine(&grid, gl, y, gr, y);
@@ -1688,19 +1650,14 @@ static void PaintMain(Graphics& g) {
             fp.AddCurve(pts.data(), n, 0.4f);
             fp.AddLine(pts[n - 1].X, gb, pts[0].X, gb);
             fp.CloseFigure();
-            LinearGradientBrush fb(PointF(0, gt), PointF(0, gb), Color(90, 170, 90, 255), Color(0, 170, 90, 255));
+            LinearGradientBrush fb(PointF(0, gt), PointF(0, gb), Color(70, 190, 190, 200), Color(0, 190, 190, 200));
             g.FillPath(&fb, &fp);
-
-            Pen lp(Color(255, 195, 125, 255), 2.2f);
+            Pen lp(Color(255, 210, 210, 220), 2.2f);
             lp.SetLineJoin(LineJoinRound);
             g.DrawCurve(&lp, pts.data(), n, 0.4f);
-
             PointF last = pts[n - 1];
-            float pr = 3.f + 2.f * (0.5f + 0.5f * sinf(t * 4.f));
-            SolidBrush glowb(Color(60, 200, 130, 255));
-            g.FillEllipse(&glowb, last.X - pr - 3.f, last.Y - pr - 3.f, (pr + 3.f) * 2.f, (pr + 3.f) * 2.f);
-            SolidBrush dotb(Color(255, 255, 255, 255));
-            g.FillEllipse(&dotb, last.X - 3.f, last.Y - 3.f, 6.f, 6.f);
+            SolidBrush dot(Color(255, 255, 255, 255));
+            g.FillEllipse(&dot, last.X - 3.f, last.Y - 3.f, 6.f, 6.f);
         }
     }
 }
@@ -1722,6 +1679,83 @@ static std::wstring FormatKey(const std::wstring& k) {
         out += k[i];
     }
     return out;
+}
+
+static void PaintSettings(Graphics& g) {
+    const float t = g_time;
+    const Color silver(255, 210, 210, 220);
+    {
+        Reveal rv(g, 0, RectF(16.f, 50.f, 488.f, 48.f));
+        RECT b = BackRect();
+        float bx = (float)b.left, by = (float)b.top;
+        float bw = (float)(b.right - b.left), bh = (float)(b.bottom - b.top);
+        float hv = g_hv[H_BACK];
+        GraphicsPath cp;
+        cp.AddEllipse(bx, by, bw, bh);
+        SolidBrush cb(Color(255, (BYTE)(30.f + 30.f * hv), 30.f, 36.f));
+        g.FillPath(&cb, &cp);
+        Pen cp2(silver, 1.4f);
+        g.DrawPath(&cp2, &cp);
+        Pen ap(silver, 2.6f);
+        ap.SetStartCap(LineCapRound);
+        ap.SetEndCap(LineCapRound);
+        float cx = bx + bw / 2.f - hv * 1.5f, cy = by + bh / 2.f;
+        g.DrawLine(&ap, cx + 4.f, cy - 8.f, cx - 4.f, cy);
+        g.DrawLine(&ap, cx - 4.f, cy, cx + 4.f, cy + 8.f);
+        Txt(g, L"НАСТРОЙКИ", g_fBar, RectF(76.f, 52.f, 320.f, 40.f), Color(255, 255, 255, 255), StringAlignmentNear);
+    }
+
+    {
+        Reveal rv(g, 1, RectF(40.f, 126.f, 440.f, 96.f));
+        RECT r = SnowRect();
+        float x = (float)r.left, y = (float)r.top;
+        float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+        float hv = g_hv[H_SNOW];
+        Card(g, x, y, w, h, 20.f, Color(255, 20, 20, 28), Color(255, 9, 9, 13),
+            LerpC(Color(255, 60, 60, 72), silver, std::max(hv, g_snowEnabled ? 0.4f : 0.f)));
+        float sx = x + 42.f, sy = y + h / 2.f;
+        Pen sp(g_snowEnabled ? Color(255, 255, 255, 255) : Color(255, 130, 130, 150), 1.6f);
+        for (int i = 0; i < 6; i++) {
+            float a = i * 3.14159265f / 3.f;
+            float ca = cosf(a), sa = sinf(a);
+            g.DrawLine(&sp, sx, sy, sx + ca * 11.f, sy + sa * 11.f);
+            g.DrawLine(&sp, sx + ca * 6.f, sy + sa * 6.f,
+                sx + ca * 6.f + cosf(a + 0.85f) * 4.f, sy + sa * 6.f + sinf(a + 0.85f) * 4.f);
+            g.DrawLine(&sp, sx + ca * 6.f, sy + sa * 6.f,
+                sx + ca * 6.f + cosf(a - 0.85f) * 4.f, sy + sa * 6.f + sinf(a - 0.85f) * 4.f);
+        }
+        Txt(g, L"Снег", g_fBar, RectF(x + 72.f, y + 18.f, w - 190.f, 30.f), Color(255, 255, 255, 255), StringAlignmentNear);
+        Txt(g, g_snowEnabled ? L"Включён" : L"Выключен", g_fSmall,
+            RectF(x + 72.f, y + 54.f, w - 190.f, 24.f),
+            g_snowEnabled ? silver : Color(255, 120, 100, 150), StringAlignmentNear);
+        float tw = 54.f, th = 30.f;
+        float tx = x + w - 20.f - tw, ty = y + (h - th) / 2.f;
+        GraphicsPath tp;
+        RoundRectPath(tp, tx, ty, tw, th, th / 2.f);
+        SolidBrush tb(g_snowEnabled ? Color(255, 210, 210, 220) : Color(255, 45, 45, 52));
+        g.FillPath(&tb, &tp);
+        float kx = g_snowEnabled ? tx + tw - th / 2.f : tx + th / 2.f;
+        SolidBrush knob(Color(255, 10, 10, 14));
+        g.FillEllipse(&knob, kx - (th / 2.f - 3.f), ty + 3.f, (th - 6.f), (th - 6.f));
+    }
+
+    {
+        Reveal rv(g, 2, RectF(110.f, 428.f, 300.f, 46.f));
+        RECT r = LogoutRect();
+        float x = (float)r.left, y = (float)r.top;
+        float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+        float hv = g_hv[H_MENU_OUT];
+        float pr = (g_down == H_MENU_OUT && g_hit == H_MENU_OUT) ? 1.f : 0.f;
+        GraphicsPath bp;
+        RoundRectPath(bp, x + pr * 2.f, y + pr * 1.5f, w - pr * 4.f, h - pr * 3.f, 26.f);
+        Color base = Color(255, (BYTE)(160.f + 70.f * hv), 206.f, 216.f);
+        SolidBrush bg(Color((BYTE)(26.f + 26.f * hv), base.GetR(), base.GetG(), base.GetB()));
+        g.FillPath(&bg, &bp);
+        Pen edge(base, 1.4f);
+        g.DrawPath(&edge, &bp);
+        IconLogout(g, x + 38.f + pr * 2.f, y + h / 2.f, base);
+        Txt(g, L"Выйти", g_fBar, RectF(x + 58.f, y, w - 58.f, h), base, StringAlignmentNear);
+    }
 }
 
 static void PaintSub(Graphics& g) {
@@ -2073,29 +2107,27 @@ static void PaintMenu(Graphics& g) {
 
     GraphicsPath mpp;
     RoundRectPath(mpp, mpx, mpy, mpw, mph, 14.f);
-    LinearGradientBrush mpb(RectF(mpx, mpy, mpw, mph), Color((BYTE)(ma * 250.f), 30, 20, 50), Color((BYTE)(ma * 250.f), 16, 10, 28), LinearGradientModeVertical);
+    LinearGradientBrush mpb(RectF(mpx, mpy, mpw, mph), Color((BYTE)(ma * 250.f), 24, 24, 28), Color((BYTE)(ma * 250.f), 12, 12, 16), LinearGradientModeVertical);
     g.FillPath(&mpb, &mpp);
-    Pen mpd(Color((BYTE)(ma * 255.f), 90, 60, 150), 1.f);
+    Pen mpd(Color((BYTE)(ma * 255.f), 70, 70, 78), 1.f);
     g.DrawPath(&mpd, &mpp);
 
-    for (int i = 0; i < 2; i++) {
-        RECT ir = MenuItemRect(i);
+    {
+        RECT ir = MenuItemRect(0);
         float ix = (float)ir.left, iy = (float)ir.top;
         float iw = (float)(ir.right - ir.left), ih = (float)(ir.bottom - ir.top);
-        float hv = g_hv[i == 0 ? H_MENU_SUB : H_MENU_OUT];
-        bool danger = (i == 1);
+        float hv = g_hv[H_MENU_SUB];
         if (hv > 0.02f) {
             GraphicsPath hp;
             RoundRectPath(hp, ix, iy, iw, ih, 10.f);
-            SolidBrush hb(danger ? Color((BYTE)(ma * 60.f * hv), 235, 60, 110) : Color((BYTE)(ma * 60.f * hv), 160, 100, 255));
+            SolidBrush hb(Color((BYTE)(ma * 45.f * hv), 210, 210, 220));
             g.FillPath(&hb, &hp);
         }
-        Color icc = danger ? Color((BYTE)(ma * 255.f), 255, 125, 150) : Color((BYTE)(ma * 255.f), 200, 160, 255);
-        Color tcl = LerpC(Color((BYTE)(ma * 235.f), 225, 210, 250), Color((BYTE)(ma * 255.f), 255, 255, 255), hv);
+        Color icc = Color((BYTE)(ma * 255.f), 210, 210, 220);
+        Color tcl = LerpC(Color((BYTE)(ma * 200.f), 200, 200, 210), Color((BYTE)(ma * 255.f), 255, 255, 255), hv);
         float nudge = hv * 2.f;
-        if (i == 0) IconCrown(g, ix + 24.f + nudge, iy + ih / 2.f, icc);
-        else IconLogout(g, ix + 24.f + nudge, iy + ih / 2.f, icc);
-        Txt(g, i == 0 ? L"Подписка" : L"Выйти", g_fBar, RectF(ix + 46.f + nudge, iy, iw - 52.f, ih), tcl, StringAlignmentNear);
+        IconCrown(g, ix + 24.f + nudge, iy + ih / 2.f, icc);
+        Txt(g, L"Подписка", g_fBar, RectF(ix + 46.f + nudge, iy, iw - 52.f, ih), tcl, StringAlignmentNear);
     }
     g.Restore(gs);
 }
@@ -2113,6 +2145,7 @@ static void Paint(HDC mem) {
     case SCR_REGISTER: PaintAuth(g); break;
     case SCR_MAIN:     PaintMain(g); break;
     case SCR_SUB:      PaintSub(g);  break;
+    case SCR_SETTINGS: PaintSettings(g); break;
     }
 
     if (g_screen == SCR_MAIN && g_menuAnim > 0.01f) PaintMenu(g);
@@ -2131,6 +2164,7 @@ static void UpdateHover(HWND hwnd, POINT pt) {
         g_tracking = true;
     }
 }
+
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
@@ -2159,14 +2193,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, W + 1, H + 1, 40, 40), TRUE);
         SetTimer(hwnd, 1, 16, nullptr);
 
-        for (int i = 0; i < 34; i++) {
+        g_snowEnabled = LoadSnow();
+        for (int i = 0; i < 44; i++) {
             Particle p;
             p.x = (float)(std::rand() % W);
             p.y = (float)(std::rand() % H);
-            p.r = 0.8f + (std::rand() % 100) / 100.f * 1.6f;
-            p.speed = 6.f + (std::rand() % 100) / 100.f * 16.f;
+            p.r = 1.5f + (std::rand() % 100) / 100.f * 2.2f;
+            p.speed = 6.f + (std::rand() % 100) / 100.f * 14.f;
             p.phase = (std::rand() % 628) / 100.f;
-            p.alpha = 0.25f + (std::rand() % 100) / 100.f * 0.75f;
+            p.alpha = 0.30f + (std::rand() % 100) / 100.f * 0.25f;
             g_particles.push_back(p);
         }
 
@@ -2190,7 +2225,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CHAR: {
         if (wParam == VK_ESCAPE) {
             if (g_menuOpen) g_menuOpen = false;
-            else if (g_screen == SCR_SUB) GoTo(SCR_MAIN);
+            else if (g_screen == SCR_SUB || g_screen == SCR_SETTINGS) GoTo(SCR_MAIN);
             break;
         }
         if (g_screen == SCR_LOGIN || g_screen == SCR_REGISTER) {
@@ -2378,7 +2413,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) LocalFree(argv);
-
+    
     if (!IsElevated()) {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -2396,7 +2431,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"NullVpnClass";
+    wc.lpszClassName = L"GloamVpnClass";
     wc.hbrBackground = nullptr;
     RegisterClassW(&wc);
 
@@ -2404,7 +2439,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
     HWND hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_APPWINDOW, L"NullVpnClass", L"NULL VPN",
+        WS_EX_LAYERED | WS_EX_APPWINDOW, L"GloamVpnClass", L"GLOAM VPN",
         WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         sx, sy, W, H,
         nullptr, nullptr, hInst, nullptr);

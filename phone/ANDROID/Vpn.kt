@@ -10,7 +10,7 @@ import java.net.Socket
 class VpnController(private val ctx: Context) {
 
     fun prepareEnv() {
-
+        
     }
 
     fun start(configJson: String, splitEnabled: Boolean, splitApps: Set<String>) {

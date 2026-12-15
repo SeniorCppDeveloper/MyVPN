@@ -32,21 +32,21 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class Screen { LOGIN, REGISTER, MAIN, SUB, APPS }
-enum class Hit { NONE, CONNECT, AVATAR, GO_SUB, DO_LOGOUT, LOGIN, SWITCH, BUY, BACK, PLAN0, PLAN1, PLAN2, ACTIVATE, APPS, APP_TOGGLE, APPS_MASTER, APPLY_SPLIT, SEARCH }
+enum class Screen { LOGIN, REGISTER, MAIN, SUB, APPS, SETTINGS }
+enum class Hit { NONE, CONNECT, AVATAR, GO_SUB, DO_LOGOUT, LOGIN, SWITCH, BUY, BACK, PLAN0, PLAN1, PLAN2, ACTIVATE, APPS, APP_TOGGLE, APPS_MASTER, APPLY_SPLIT, SEARCH, SETTINGS, SNOW_TOGGLE }
 enum class VState { OFF, CONNECTING, ON }
 
 class AppInfo(val label: String, val pkg: String, val icon: ImageBitmap?)
 
 class Plan(val months: Int, val days: Int, val price: Int, val code: String)
 
-val PLANS = listOf(Plan(1, 30, 199, "1m"), Plan(3, 90, 499, "3m"), Plan(12, 365, 1690, "12m"))
+val PLANS = listOf(Plan(1, 30, 179, "1m"), Plan(3, 90, 449, "3m"), Plan(12, 365, 1520, "12m"))
 const val BASE_PRICE = 199
 const val PERIOD_SEC = 30L * 86400L
 const val GB_F = 1073741824f
 const val APPS_ROW_H = 64f
 
-class Particle(var x: Float, var y: Float, val r: Float, val speed: Float, val phase: Float, val alpha: Float)
+class Flake(val baseX: Float, var y: Float, val r: Float, val speed: Float, val phase: Float, val alpha: Int)
 
 class Rc(val l: Float, val t: Float, val r: Float, val b: Float) {
     val w: Float get() = r - l
@@ -83,11 +83,12 @@ class Layout {
     var pcy = 0f
     var pr = 80f
     var statusPill = ZR
-    var stats = arrayOf(ZR, ZR, ZR)
     var graph = ZR
     var appsBtn = ZR
     var subBtn = ZR
-    var outBtn = ZR
+    var settingsBtn = ZR
+    var logoutBtn = ZR
+    var snowToggle = ZR
     var header = ZR
     var back = ZR
     var statusCard = ZR
@@ -123,22 +124,19 @@ class Layout {
                 kbBottom = ys[5] + 76f
             }
             Screen.MAIN -> {
-                val p = (bot - top) - (64f + 92f + 112f + 72f + 76f)
+                val p = (bot - top) - (64f + 132f + 72f + 76f)
                 val r = ((p - 150f) / 2f).coerceIn(80f, 140f)
-                val ys = flow(top, bot, floatArrayOf(64f, 2f * r + 70f, 92f, 112f, 72f, 76f), 14f, 1000f)
+                val ys = flow(top, bot, floatArrayOf(64f, 2f * r + 70f, 132f, 72f, 76f), 14f, 1000f)
                 topBar = Rc(m, ys[0], W - m, ys[0] + 64f)
                 avatarBtn = Rc(W - m - 56f, ys[0] + 4f, W - m, ys[0] + 60f)
                 pr = r
                 pcx = W / 2f
                 pcy = ys[1] + 10f + r
                 statusPill = Rc(W / 2f - 130f, pcy + r + 16f, W / 2f + 130f, pcy + r + 52f)
-                val w = (W - 2f * m - 20f) / 3f
-                stats = Array(3) { i -> Rc(m + i * (w + 10f), ys[2], m + i * (w + 10f) + w, ys[2] + 92f) }
-                graph = Rc(m, ys[3], W - m, ys[3] + 112f)
-                appsBtn = Rc(m, ys[4], W - m, ys[4] + 72f)
-                val bw = (W - 2f * m - 12f) / 2f
-                subBtn = Rc(m, ys[5], m + bw, ys[5] + 76f)
-                outBtn = Rc(W - m - bw, ys[5], W - m, ys[5] + 76f)
+                graph = Rc(m, ys[2], W - m, ys[2] + 132f)
+                appsBtn = Rc(m, ys[3], W - m, ys[3] + 72f)
+                subBtn = Rc(m, ys[4], W - m, ys[4] + 76f)
+                settingsBtn = Rc(W - m - 48f, ys[0] + 68f, W - m, ys[0] + 116f)
                 kbBottom = 0f
             }
             Screen.SUB -> {
@@ -155,6 +153,13 @@ class Layout {
                 activate = Rc(m, ys[5] + 94f, W - m, ys[5] + 158f)
                 keyMsg = Rc(m, ys[5] + 164f, W - m, ys[5] + 182f)
                 kbBottom = ys[5] + 158f
+            }
+            Screen.SETTINGS -> {
+                header = Rc(m, top, W - m, top + 64f)
+                back = Rc(m, top + 4f, m + 56f, top + 60f)
+                snowToggle = Rc(m, top + 88f, W - m, top + 184f)
+                logoutBtn = Rc(m, bot - 76f, W - m, bot)
+                kbBottom = 0f
             }
             Screen.APPS -> {
                 header = Rc(m, top, W - m, top + 64f)
@@ -199,6 +204,7 @@ class AppState(val ctx: Context) {
     var loginError by mutableStateOf("")
 
     var splitEnabled by mutableStateOf(false)
+    var snowEnabled by mutableStateOf(store.snowEnabled())
     var splitSel by mutableStateOf<Set<String>>(emptySet())
     var appliedSig by mutableStateOf("")
     var installed by mutableStateOf<List<AppInfo>>(emptyList())
@@ -261,29 +267,30 @@ class AppState(val ctx: Context) {
     var insetBot = 0f
     var logoutArmedUntil = 0L
     val L = Layout()
-    val particles = ArrayList<Particle>()
+    val snow = ArrayList<Flake>()
 
     init {
-        val rnd = java.util.Random()
-        for (i in 0 until 34) {
-            particles.add(
-                Particle(
-                    rnd.nextFloat(), rnd.nextFloat(),
-                    0.8f + rnd.nextFloat() * 1.6f,
-                    6f + rnd.nextFloat() * 16f,
-                    rnd.nextFloat() * 6.28f,
-                    0.25f + rnd.nextFloat() * 0.75f
+        val sr = java.util.Random(14021998)
+        for (i in 0 until 44) {
+            snow.add(
+                Flake(
+                    sr.nextFloat(), sr.nextFloat(),
+                    1.5f + sr.nextFloat() * 2.2f,
+                    0.04f + sr.nextFloat() * 0.07f,
+                    sr.nextFloat() * 6.28f,
+                    (75f + sr.nextFloat() * 65f).toInt()
                 )
             )
         }
         val sp = store.loadSplit()
         splitEnabled = sp.first
         splitSel = sp.second
+        snowEnabled = store.snowEnabled()
         if (token.isNotEmpty()) restoreSession()
     }
 
     fun hvOf(h: Hit): Float = hv[h.ordinal]
-    fun revealP(idx: Int): Float = ease((scrTime - idx * 0.07f) * 3.2f)
+    fun revealP(idx: Int): Float = ease((scrTime - idx * 0.055f) * 3.6f)
     fun shakeX(kind: Int): Float = when (kind) {
         1 -> sin(shake * 28f) * 8f * shake
         2 -> sin(keyShake * 28f) * 8f * keyShake
@@ -347,16 +354,21 @@ class AppState(val ctx: Context) {
                 val dx = x - L.pcx
                 val dy = y - L.pcy
                 if (dx * dx + dy * dy <= (L.pr + 6f) * (L.pr + 6f)) return Hit.CONNECT
+                if (L.settingsBtn.has(x, y)) return Hit.SETTINGS
                 if (L.avatarBtn.has(x, y)) return Hit.AVATAR
                 if (L.appsBtn.has(x, y)) return Hit.APPS
                 if (L.subBtn.has(x, y)) return Hit.GO_SUB
-                if (L.outBtn.has(x, y)) return Hit.DO_LOGOUT
             }
             Screen.SUB -> {
                 if (L.back.has(x, y)) return Hit.BACK
                 if (L.buy.has(x, y)) return Hit.BUY
                 if (L.activate.has(x, y)) return Hit.ACTIVATE
                 for (i in 0..2) if (L.plans[i].has(x, y)) return Hit.values()[Hit.PLAN0.ordinal + i]
+            }
+            Screen.SETTINGS -> {
+                if (L.back.has(x, y)) return Hit.BACK
+                if (L.snowToggle.has(x, y)) return Hit.SNOW_TOGGLE
+                if (L.logoutBtn.has(x, y)) return Hit.DO_LOGOUT
             }
             Screen.APPS -> {
                 if (L.back.has(x, y)) return Hit.BACK
@@ -386,6 +398,7 @@ class AppState(val ctx: Context) {
                 keyMsg = ""
                 keyMsgT = 0f
             }
+            if (sc == Screen.MAIN) logoutArmedUntil = 0L
             if (sc == Screen.APPS) {
                 appsScroll = 0f
                 searchQuery = ""
@@ -397,6 +410,8 @@ class AppState(val ctx: Context) {
     fun activate(h: Hit) {
         when (h) {
             Hit.GO_SUB -> goTo(Screen.SUB)
+            Hit.SETTINGS -> goTo(Screen.SETTINGS)
+            Hit.SNOW_TOGGLE -> toggleSnow()
             Hit.APPS -> openApps()
             Hit.DO_LOGOUT -> {
                 val now = System.currentTimeMillis()
@@ -434,6 +449,11 @@ class AppState(val ctx: Context) {
             Hit.SEARCH -> searchFocus = true
             else -> {}
         }
+    }
+
+    fun toggleSnow() {
+        snowEnabled = !snowEnabled
+        store.saveSnow(snowEnabled)
     }
 
     fun toggleAppEnabled(pkg: String) {
@@ -491,15 +511,10 @@ class AppState(val ctx: Context) {
             downSpeed *= 0.9f
             upSpeed *= 0.9f
         }
-
-        val mul = 1f + conn * 1.6f
-        val rnd = java.util.Random()
-        for (p in particles) {
-            p.y -= p.speed * mul * dt / areaH
-            p.x += sin(time * 0.8f + p.phase) * 10f * dt / areaW
-            if (p.y < -0.01f) {
-                p.y = 1.01f
-                p.x = rnd.nextFloat()
+        if (snowEnabled) {
+            for (f in snow) {
+                f.y += f.speed * dt
+                if (f.y > 1.03f) f.y = -0.03f
             }
         }
     }
@@ -778,7 +793,7 @@ class AppState(val ctx: Context) {
             ping = -1
             pings.clear()
             startSampler()
-
+            
         } else {
             vstate = VState.OFF
             showError(err)
@@ -833,7 +848,7 @@ class AppState(val ctx: Context) {
     fun splitDirty(): Boolean = vstate == VState.ON && sigOf(splitEnabled, splitSel) != appliedSig
 
     private fun applySplit(cfg: String, useSplit: Boolean, sel: Set<String>): String {
-
+        
         return cfg
     }
 
@@ -919,7 +934,7 @@ class AppState(val ctx: Context) {
         vstate = VState.OFF
         ping = -1
         pings.clear()
-
+        
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {

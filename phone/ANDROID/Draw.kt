@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.cos
+import kotlin.math.sin
 
 const val W = 520f
 const val H = 720f
@@ -31,7 +33,35 @@ private val tp = AP(AP.ANTI_ALIAS_FLAG)
 private val BoldTf: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
 private val RegTf: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
 
-fun A(a: Int, r: Int, g: Int, b: Int): Color = Color(r, g, b, a.coerceIn(0, 255))
+fun A(a: Int, r: Int, g: Int, b: Int): Color {
+    val alpha = a.coerceIn(0, 255)
+    val mx = maxOf(r, g, b)
+    val c = when {
+        mx < 80 -> {
+            val v = (r + g + b) / 3
+            intArrayOf(v, v, v + 2)
+        }
+        r > g + 55 && r > b + 35 && g < 165 -> intArrayOf(204, 122, 128)
+        g > r + 25 && g > b + 15 -> intArrayOf(150, 184, 168)
+        r > 200 && g > 165 && b < 150 -> intArrayOf(206, 180, 128)
+        b >= r && b >= g -> {
+            val v = when {
+                mx >= 225 -> 232
+                mx >= 205 -> 206
+                mx >= 175 -> 166
+                mx >= 135 -> 116
+                else -> 80
+            }
+            intArrayOf(v, v, v + 4)
+        }
+        r > b + 25 && g > b -> intArrayOf(200, 180, 142)
+        else -> {
+            val v = (r + g + b) / 3
+            intArrayOf(v, v, v + 3)
+        }
+    }
+    return Color(c[0].coerceIn(0, 255), c[1].coerceIn(0, 255), c[2].coerceIn(0, 255), alpha)
+}
 fun cl(t: Float): Float = t.coerceIn(0f, 1f)
 fun mix(a: Color, b: Color, t: Float): Color = lerp(a, b, cl(t))
 fun withA(c: Color, a: Float): Color = c.copy(alpha = cl(a))
@@ -101,26 +131,6 @@ fun DrawScope.card(x: Float, y: Float, w: Float, h: Float, r: Float, c1: Color, 
     rrS(x, y, w, h, r, border, bw)
 }
 
-fun DrawScope.glowRR(x: Float, y: Float, w: Float, h: Float, r: Float, c: Color, k: Float) {
-    if (k <= 0.01f) return
-    for (i in 2 downTo 1) rrS(x, y, w, h, r, withA(c, k * 0.24f / i), 2f + i * 3f)
-}
-
-fun DrawScope.shimmer(clip: Path, y: Float, h: Float, sx: Float, band: Float, a: Float) {
-    clipPath(clip) {
-        drawRect(
-            Brush.horizontalGradient(listOf(Color.Transparent, WHITE.copy(alpha = a), Color.Transparent), startX = sx, endX = sx + band * 2f),
-            Offset(sx, y), Size(band * 2f, h)
-        )
-    }
-}
-
-fun DrawScope.blob(cx: Float, cy: Float, rx: Float, ry: Float, c: Color) {
-    withTransform({ scale(1f, ry / rx, Offset(cx, cy)) }) {
-        drawCircle(Brush.radialGradient(listOf(c, c.copy(alpha = 0f)), Offset(cx, cy), rx), rx, Offset(cx, cy))
-    }
-}
-
 private fun st(w: Float) = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
 fun DrawScope.line(c: Color, x1: Float, y1: Float, x2: Float, y2: Float, w: Float) =
@@ -183,6 +193,31 @@ fun DrawScope.iconApps(cx: Float, cy: Float, c: Color) {
 fun DrawScope.iconChevron(cx: Float, cy: Float, c: Color) =
     poly(c, 2.4f, false, cx - 3f, cy - 7f, cx + 4f, cy, cx - 3f, cy + 7f)
 
+fun DrawScope.iconSnow(cx: Float, cy: Float, c: Color, scale: Float = 1f) {
+    val arm = 8f * scale
+    val tw = 1.4f * scale
+    for (i in 0 until 6) {
+        val ang = i * 60f * 0.01745329f
+        val ca = cos(ang)
+        val sa = sin(ang)
+        line(c, cx, cy, cx + ca * arm, cy + sa * arm, tw)
+        val bx = cx + ca * arm * 0.62f
+        val by = cy + sa * arm * 0.62f
+        val a1 = ang + 0.85f
+        val a2 = ang - 0.85f
+        line(c, bx, by, bx + cos(a1) * 3.2f * scale, by + sin(a1) * 3.2f * scale, tw * 0.8f)
+        line(c, bx, by, bx + cos(a2) * 3.2f * scale, by + sin(a2) * 3.2f * scale, tw * 0.8f)
+    }
+}
+
+fun DrawScope.iconSettings(cx: Float, cy: Float, c: Color) {
+    for (i in -1..1) {
+        val y = cy + i * 6f
+        line(c, cx - 9f, y, cx + 9f, y, 1.6f)
+        drawCircle(c, 2.4f, Offset(cx + i * 5f, y))
+    }
+}
+
 fun DrawScope.scaled(cx: Float, cy: Float, k: Float, block: DrawScope.() -> Unit) {
     withTransform({
         translate(cx, cy)
@@ -191,8 +226,9 @@ fun DrawScope.scaled(cx: Float, cy: Float, k: Float, block: DrawScope.() -> Unit
 }
 
 fun DrawScope.drawLogo(x: Float, y: Float, sz: Float) {
-    rrB(x, y, sz, sz, sz * 0.3f, dGrad(A(255, 190, 120, 255), A(255, 100, 45, 205), x, y, sz, sz))
-    txt("N", x, y, sz, sz, sz * 0.62f, WHITE)
+    rrB(x, y, sz, sz, sz * 0.28f, dGrad(A(255, 28, 28, 32), A(255, 10, 10, 13), x, y, sz, sz))
+    rrS(x, y, sz, sz, sz * 0.28f, A(255, 206, 206, 216), 1.2f)
+    txt("G", x, y, sz, sz, sz * 0.56f, WHITE)
 }
 
 fun DrawScope.avatarDisc(a: AppState, cx: Float, cy: Float, r: Float) {
@@ -226,6 +262,6 @@ fun curvePath(p: List<Offset>, tension: Float): Path {
 
 fun DrawScope.reveal(a: AppState, idx: Int, x: Float, y: Float, w: Float, h: Float, block: DrawScope.() -> Unit) {
     val p = a.revealP(idx)
-    withTransform({ translate(0f, (1f - p) * 10f) }) { block() }
-    if (p < 0.999f) drawRect(A(((1f - p) * 255f).toInt(), 9, 6, 20), Offset(x - 4f, y), Size(w + 8f, h + 10f))
+    withTransform({ translate(0f, (1f - p) * 7f) }) { block() }
+    if (p < 0.999f) drawRect(A(((1f - p) * 250f).toInt(), 3, 3, 4), Offset(x - 4f, y), Size(w + 8f, h + 10f))
 }

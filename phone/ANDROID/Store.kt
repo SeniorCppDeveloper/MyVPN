@@ -53,6 +53,12 @@ class Store(private val ctx: Context) {
         }
     }
 
+    fun snowEnabled(): Boolean = !f("snow_off.dat").exists()
+
+    fun saveSnow(on: Boolean) {
+        if (on) f("snow_off.dat").delete() else f("snow_off.dat").writeText("OFF")
+    }
+
     fun avatarFile(user: String): File =
         File(ctx.filesDir, "avatar_" + user.lowercase().toByteArray().joinToString("") { "%02x".format(it) } + ".png")
 }

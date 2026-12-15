@@ -114,7 +114,7 @@ fun InputField(
         onValueChange = onChange,
         singleLine = true,
         textStyle = TextStyle(color = Color.White, fontSize = with(d) { (16f * a.s).toSp() }),
-        cursorBrush = SolidColor(Color(0xFFDCB4FF)),
+        cursorBrush = SolidColor(Color(0xFFD2D2DA)),
         visualTransformation = vt,
         keyboardOptions = keyboard,
         keyboardActions = actions,
@@ -126,7 +126,7 @@ fun InputField(
 }
 
 @Composable
-fun NullVpnApp(a: AppState) {
+fun GloamApp(a: AppState) {
     val focusManager = LocalFocusManager.current
     val d = LocalDensity.current
     a.imeBottom = WindowInsets.ime.getBottom(d).toFloat()
@@ -145,7 +145,7 @@ fun NullVpnApp(a: AppState) {
         }
     }
 
-    BackHandler(enabled = a.screen == Screen.SUB || a.screen == Screen.APPS) {
+    BackHandler(enabled = a.screen == Screen.SUB || a.screen == Screen.APPS || a.screen == Screen.SETTINGS) {
         a.goTo(Screen.MAIN)
         a.appsScroll = 0f
     }
@@ -153,7 +153,7 @@ fun NullVpnApp(a: AppState) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(2, 1, 6))
+            .background(Color(3, 3, 4))
             .onSizeChanged { a.setSize(it.width.toFloat(), it.height.toFloat()) }
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
