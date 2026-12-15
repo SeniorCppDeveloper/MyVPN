@@ -64,7 +64,7 @@ enum ScreenState { SCR_LOGIN, SCR_REGISTER, SCR_MAIN, SCR_SUB, SCR_SETTINGS };
 
 enum Hit {
     H_NONE = 0, H_CLOSE, H_MIN, H_CHIP, H_MENU_SUB, H_MENU_OUT, H_CONNECT, H_EDIT_AVATAR,
-    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK, H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_SETTINGS, H_SNOW, H_COUNT
+    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK, H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_SETTINGS, H_SNOW, H_LOGOUT_NO, H_COUNT
 };
 
 struct Particle { float x, y, r, speed, phase, alpha; };
@@ -97,6 +97,7 @@ static Hit   g_hit = H_NONE, g_down = H_NONE;
 static float g_hv[H_COUNT] = {};
 static bool  g_tracking = false, g_closing = false, g_menuOpen = false;
 static bool  g_snowEnabled = true;
+static ULONGLONG g_logoutArmedUntil = 0;
 static int   g_selPlan = 1;
 static float g_planSel[3] = { 0.f, 1.f, 0.f };
 static float g_focus[3] = { 1.f, 0.f, 0.f };
@@ -638,7 +639,7 @@ static HICON MakeIcon(int size) {
 }
 
 static RECT BtnRect() { int w = 300, h = 76; int x = (W - w) / 2; return { x, 262, x + w, 262 + h }; }
-static RECT SettingsRect() { return { W / 2 - 18, 150, W / 2 + 18, 186 }; }
+static RECT SettingsRect() { return { W / 2 - 60, 148, W / 2 + 60, 186 }; }
 static RECT SnowRect() { return { 40, 126, 480, 222 }; }
 static RECT LogoutRect() { return { 110, 428, 410, 474 }; }
 static RECT CloseRect() { return { W - 50, 8, W - 14, 36 }; }
@@ -684,7 +685,11 @@ static Hit HitTest(POINT p) {
     case SCR_SETTINGS:
         if (In(BackRect(), p)) return H_BACK;
         if (In(SnowRect(), p)) return H_SNOW;
-        if (In(LogoutRect(), p)) return H_MENU_OUT;
+        if (In(LogoutRect(), p)) {
+            if (GetTickCount64() < g_logoutArmedUntil)
+                return p.x < (LogoutRect().left + LogoutRect().right) / 2 ? H_LOGOUT_NO : H_MENU_OUT;
+            return H_MENU_OUT;
+        }
         break;
     case SCR_SUB:
         if (In(BackRect(), p)) return H_BACK;
@@ -703,6 +708,7 @@ static void GoTo(ScreenState s) {
         g_scrTime = 0.f;
         g_menuOpen = false;
         if (s == SCR_SUB) { g_keyFocus = true; g_keyMsg.clear(); g_keyMsgT = 0.f; }
+        if (s != SCR_SETTINGS) g_logoutArmedUntil = 0;
     }
 }
 
@@ -1169,7 +1175,11 @@ static void Activate(Hit h) {
     case H_MIN:   ShowWindow(g_hWnd, SW_MINIMIZE); break;
     case H_CHIP:  g_menuOpen = !g_menuOpen; break;
     case H_MENU_SUB: GoTo(SCR_SUB); break;
-    case H_MENU_OUT: g_menuOpen = false; Logout(); break;
+    case H_MENU_OUT:
+        if (GetTickCount64() < g_logoutArmedUntil) { g_logoutArmedUntil = 0; Logout(); }
+        else g_logoutArmedUntil = GetTickCount64() + 6000;
+        break;
+    case H_LOGOUT_NO: g_logoutArmedUntil = 0; break;
     case H_SETTINGS: GoTo(SCR_SETTINGS); break;
     case H_SNOW:
         g_snowEnabled = !g_snowEnabled;
@@ -1510,18 +1520,20 @@ static void PaintMain(Graphics& g) {
         float sw = (float)(sr2.right - sr2.left), sh = (float)(sr2.bottom - sr2.top);
         float shv = g_hv[H_SETTINGS];
         GraphicsPath sgp;
-        RoundRectPath(sgp, sx, sy, sw, sh, sh / 2.f);
+        RoundRectPath(sgp, sx, sy, sw, sh, 12.f);
         SolidBrush sbg(Color(255, (BYTE)(30.f + 30.f * shv), 30.f, 36.f));
         g.FillPath(&sbg, &sgp);
         Pen spt(Color(255, (BYTE)(150.f + 70.f * shv), 210.f, 220.f), 1.2f);
         g.DrawPath(&spt, &sgp);
+        float gx = sx + 22.f, gy = sy + sh / 2.f;
         Pen sl(Color(255, 210, 210, 220), 1.5f);
         for (int i = -1; i <= 1; i++) {
-            float ly = sy + sh / 2.f + i * 5.f;
-            g.DrawLine(&sl, sx + 9.f, ly, sx + sw - 9.f, ly);
+            float ly = gy + i * 5.f;
+            g.DrawLine(&sl, gx - 8.f, ly, gx + 8.f, ly);
             SolidBrush db(Color(255, 210, 210, 220));
-            g.FillEllipse(&db, sx + sw / 2.f + i * 5.f - 2.f, ly - 2.f, 4.f, 4.f);
+            g.FillEllipse(&db, gx + i * 5.f - 2.f, ly - 2.f, 4.f, 4.f);
         }
+        Txt(g, L"Настройки", g_fSmall, RectF(sx + 38.f, sy, sw - 42.f, sh), Color(255, 210, 210, 220), StringAlignmentNear);
     }
 
     bool showErr = g_errMsg && now < g_errUntil;
@@ -1740,22 +1752,48 @@ static void PaintSettings(Graphics& g) {
     }
 
     {
-        Reveal rv(g, 2, RectF(110.f, 428.f, 300.f, 46.f));
+        Reveal rv(g, 2, RectF(110.f, 408.f, 300.f, 66.f));
         RECT r = LogoutRect();
         float x = (float)r.left, y = (float)r.top;
         float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+        bool armed = GetTickCount64() < g_logoutArmedUntil;
         float hv = g_hv[H_MENU_OUT];
-        float pr = (g_down == H_MENU_OUT && g_hit == H_MENU_OUT) ? 1.f : 0.f;
-        GraphicsPath bp;
-        RoundRectPath(bp, x + pr * 2.f, y + pr * 1.5f, w - pr * 4.f, h - pr * 3.f, 26.f);
-        Color base = Color(255, (BYTE)(160.f + 70.f * hv), 206.f, 216.f);
-        SolidBrush bg(Color((BYTE)(26.f + 26.f * hv), base.GetR(), base.GetG(), base.GetB()));
-        g.FillPath(&bg, &bp);
-        Pen edge(base, 1.4f);
-        g.DrawPath(&edge, &bp);
-        IconLogout(g, x + 38.f + pr * 2.f, y + h / 2.f, base);
-        Txt(g, L"Выйти", g_fBar, RectF(x + 58.f, y, w - 58.f, h), base, StringAlignmentNear);
+        if (armed) {
+            Txt(g, L"ТОЧНО ВЫЙТИ?", g_fSmall, RectF(x, y - 26.f, w, 22.f), Color(255, 204, 122, 128));
+            float gap = 10.f, bw = (w - gap) / 2.f;
+            float nhv = g_hv[H_LOGOUT_NO];
+            Color nb = Color(255, (BYTE)(150.f + 60.f * nhv), 206.f, 216.f);
+            GraphicsPath np;
+            RoundRectPath(np, x, y, bw, h, 26.f);
+            SolidBrush nbg(Color((BYTE)(26.f + 26.f * nhv), nb.GetR(), nb.GetG(), nb.GetB()));
+            g.FillPath(&nbg, &np);
+            Pen ne(nb, 1.4f);
+            g.DrawPath(&ne, &np);
+            Txt(g, L"Нет", g_fBar, RectF(x, y, bw, h), nb);
+            float x2 = x + bw + gap;
+            Color yb = Color(255, (BYTE)(160.f + 70.f * hv), 204.f, 128.f);
+            GraphicsPath yp;
+            RoundRectPath(yp, x2, y, bw, h, 26.f);
+            SolidBrush ybg(Color((BYTE)(46.f + 30.f * hv), yb.GetR(), yb.GetG(), yb.GetB()));
+            g.FillPath(&ybg, &yp);
+            Pen ye(yb, 1.6f);
+            g.DrawPath(&ye, &yp);
+            Txt(g, L"Выйти", g_fBar, RectF(x2, y, bw, h), yb);
+        }
+        else {
+            float pr = (g_down == H_MENU_OUT && g_hit == H_MENU_OUT) ? 1.f : 0.f;
+            GraphicsPath bp;
+            RoundRectPath(bp, x + pr * 2.f, y + pr * 1.5f, w - pr * 4.f, h - pr * 3.f, 26.f);
+            Color base = Color(255, (BYTE)(160.f + 70.f * hv), 206.f, 216.f);
+            SolidBrush bg(Color((BYTE)(26.f + 26.f * hv), base.GetR(), base.GetG(), base.GetB()));
+            g.FillPath(&bg, &bp);
+            Pen edge(base, 1.4f);
+            g.DrawPath(&edge, &bp);
+            IconLogout(g, x + 38.f + pr * 2.f, y + h / 2.f, base);
+            Txt(g, L"Выйти", g_fBar, RectF(x + 58.f, y, w - 58.f, h), base, StringAlignmentNear);
+        }
     }
+
 }
 
 static void PaintSub(Graphics& g) {

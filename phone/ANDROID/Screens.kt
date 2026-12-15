@@ -179,8 +179,12 @@ fun DrawScope.paintMain(a: AppState) {
         val hv = a.hvOf(Hit.AVATAR)
         val sb = L.settingsBtn
         val shv = a.hvOf(Hit.SETTINGS)
-        drawCircle(A((30f + 26f * shv).toInt(), 190, 190, 200), sb.h / 2f, Offset((sb.l + sb.r) / 2f, (sb.t + sb.b) / 2f))
-        scaled((sb.l + sb.r) / 2f, (sb.t + sb.b) / 2f, 1.25f) { iconSettings(0f, 0f, mix(A(255, 150, 150, 170), WHITE, shv)) }
+        val scx = (sb.l + sb.r) / 2f
+        val scy = sb.t + 22f
+        val sbase = mix(A(255, 150, 150, 170), WHITE, shv)
+        drawCircle(A((30f + 26f * shv).toInt(), 190, 190, 200), 22f, Offset(scx, scy))
+        scaled(scx, scy, 1.05f) { iconSettings(0f, 0f, sbase) }
+        txt("Настройки", sb.l - 16f, sb.t + 42f, 92f, 18f, 11f, sbase)
         if (a.avatar != null) {
             avatarDisc(a, acx, acy, 24f)
         } else {
@@ -428,17 +432,35 @@ fun DrawScope.paintSettings(a: AppState) {
         val o = L.logoutBtn
         val armed = now < a.logoutArmedUntil
         val hv = a.hvOf(Hit.DO_LOGOUT)
-        val pr = if (a.down == Hit.DO_LOGOUT && a.hit == Hit.DO_LOGOUT) 1f else 0f
-        val ox = o.l + pr * 2f
-        val oy = o.t + pr * 1.5f
-        val ow = o.w - pr * 4f
-        val oh = o.h - pr * 3f
-        val base = if (armed) A(255, 204, 122, 128) else A((160f + 70f * hv).toInt().coerceIn(0, 255), 206, 206, 216)
-        rr(ox, oy, ow, oh, 26f, base.copy(alpha = if (armed) 0.28f else 0.10f + 0.10f * hv))
-        rrS(ox, oy, ow, oh, 26f, base.copy(alpha = 0.8f), 1.8f)
-        scaled(ox + 38f, oy + oh / 2f, 1.3f) { iconLogout(0f, 0f, base) }
-        txt(if (armed) "Нажмите ещё раз" else "Выйти", ox + 58f, oy, ow - 58f, oh, if (armed) 15f else 20f, base)
+        val base = A((160f + 70f * hv).toInt().coerceIn(0, 255), 206, 206, 216)
+        if (armed) {
+            txt("ТОЧНО ВЫЙТИ?", o.l, o.t - 26f, o.w, 22f, 13f, A(255, 204, 122, 128), 1)
+            val gap = 10f
+            val bw = (o.w - gap) / 2f
+            val noHv = a.hvOf(Hit.LOGOUT_NO)
+            val noBase = A((150f + 60f * noHv).toInt().coerceIn(0, 255), 206, 206, 216)
+            rr(o.l, o.t, bw, o.h, 26f, noBase.copy(alpha = 0.10f + 0.10f * noHv))
+            rrS(o.l, o.t, bw, o.h, 26f, noBase.copy(alpha = 0.8f), 1.4f)
+            txt("Нет", o.l, o.t, bw, o.h, 19f, noBase)
+            val x2 = o.l + bw + gap
+            val yesHv = a.hvOf(Hit.DO_LOGOUT)
+            val yesBase = A((160f + 70f * yesHv).toInt().coerceIn(0, 255), 204, 122, 128)
+            rr(x2, o.t, bw, o.h, 26f, yesBase.copy(alpha = 0.18f + 0.12f * yesHv))
+            rrS(x2, o.t, bw, o.h, 26f, yesBase.copy(alpha = 0.9f), 1.6f)
+            txt("Выйти", x2, o.t, bw, o.h, 19f, yesBase)
+        } else {
+            val pr = if (a.down == Hit.DO_LOGOUT && a.hit == Hit.DO_LOGOUT) 1f else 0f
+            val ox = o.l + pr * 2f
+            val oy = o.t + pr * 1.5f
+            val ow = o.w - pr * 4f
+            val oh = o.h - pr * 3f
+            rr(ox, oy, ow, oh, 26f, base.copy(alpha = 0.10f + 0.10f * hv))
+            rrS(ox, oy, ow, oh, 26f, base.copy(alpha = 0.8f), 1.8f)
+            scaled(ox + 38f, oy + oh / 2f, 1.3f) { iconLogout(0f, 0f, base) }
+            txt("Выйти", ox + 58f, oy, ow - 58f, oh, 20f, base)
+        }
     }
+
 }
 
 fun DrawScope.paintSub(a: AppState) {

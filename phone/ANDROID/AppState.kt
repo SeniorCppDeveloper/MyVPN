@@ -33,7 +33,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 enum class Screen { LOGIN, REGISTER, MAIN, SUB, APPS, SETTINGS }
-enum class Hit { NONE, CONNECT, AVATAR, GO_SUB, DO_LOGOUT, LOGIN, SWITCH, BUY, BACK, PLAN0, PLAN1, PLAN2, ACTIVATE, APPS, APP_TOGGLE, APPS_MASTER, APPLY_SPLIT, SEARCH, SETTINGS, SNOW_TOGGLE }
+enum class Hit { NONE, CONNECT, AVATAR, GO_SUB, DO_LOGOUT, LOGIN, SWITCH, BUY, BACK, PLAN0, PLAN1, PLAN2, ACTIVATE, APPS, APP_TOGGLE, APPS_MASTER, APPLY_SPLIT, SEARCH, SETTINGS, SNOW_TOGGLE, LOGOUT_NO }
 enum class VState { OFF, CONNECTING, ON }
 
 class AppInfo(val label: String, val pkg: String, val icon: ImageBitmap?)
@@ -136,7 +136,7 @@ class Layout {
                 graph = Rc(m, ys[2], W - m, ys[2] + 132f)
                 appsBtn = Rc(m, ys[3], W - m, ys[3] + 72f)
                 subBtn = Rc(m, ys[4], W - m, ys[4] + 76f)
-                settingsBtn = Rc(W - m - 48f, ys[0] + 68f, W - m, ys[0] + 116f)
+                settingsBtn = Rc(W - m - 60f, ys[0] + 66f, W - m, ys[0] + 122f)
                 kbBottom = 0f
             }
             Screen.SUB -> {
@@ -345,6 +345,7 @@ class AppState(val ctx: Context) {
     fun hitTest(p: Offset): Hit {
         val x = (p.x - ox) / s
         val y = (p.y - oy) / s
+        val now = System.currentTimeMillis()
         when (screen) {
             Screen.LOGIN, Screen.REGISTER -> {
                 if (L.loginBtn.has(x, y)) return Hit.LOGIN
@@ -368,7 +369,10 @@ class AppState(val ctx: Context) {
             Screen.SETTINGS -> {
                 if (L.back.has(x, y)) return Hit.BACK
                 if (L.snowToggle.has(x, y)) return Hit.SNOW_TOGGLE
-                if (L.logoutBtn.has(x, y)) return Hit.DO_LOGOUT
+                if (L.logoutBtn.has(x, y)) {
+                    if (now < logoutArmedUntil) return if (x < (L.logoutBtn.l + L.logoutBtn.r) / 2f) Hit.LOGOUT_NO else Hit.DO_LOGOUT
+                    return Hit.DO_LOGOUT
+                }
             }
             Screen.APPS -> {
                 if (L.back.has(x, y)) return Hit.BACK
@@ -412,6 +416,7 @@ class AppState(val ctx: Context) {
             Hit.GO_SUB -> goTo(Screen.SUB)
             Hit.SETTINGS -> goTo(Screen.SETTINGS)
             Hit.SNOW_TOGGLE -> toggleSnow()
+            Hit.LOGOUT_NO -> logoutArmedUntil = 0L
             Hit.APPS -> openApps()
             Hit.DO_LOGOUT -> {
                 val now = System.currentTimeMillis()
@@ -419,7 +424,7 @@ class AppState(val ctx: Context) {
                     logoutArmedUntil = 0L
                     logout()
                 } else {
-                    logoutArmedUntil = now + 3000L
+                    logoutArmedUntil = now + 6000L
                 }
             }
             Hit.CONNECT -> {
