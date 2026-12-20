@@ -211,7 +211,7 @@ static std::wstring ToHex(const BYTE* d, size_t n) {
 
 static std::wstring DataPath(const wchar_t* name) { return ExeDir() + L"\\" + name; }
 
-// ===================== сервер: API, токен, устройство =====================
+
 static const wchar_t* API_HOST = L"45.9.117.198";
 static const INTERNET_PORT API_PORT = 8443;
 static const char* API_PIN = "81febbdfd68746198029a1633b5d6b45692f5658da439f5d88a4ded34e87db3f";
@@ -223,7 +223,7 @@ static bool g_authBusy = false, g_keyBusy = false, g_refreshing = false;
 static void ForceLogout(const std::wstring& msg);
 static void KeyResult(bool ok, const std::wstring& msg);
 
-static void SaveCurrent() {}   // данные аккаунта теперь на сервере
+static void SaveCurrent() {}   
 
 static std::string Utf8(const std::wstring& w) {
     if (w.empty()) return "";
@@ -307,7 +307,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
         return q;
     };
     if (c) {
-        // пробный запрос без секретов: проверяем пин сертификата
+        
         HINTERNET pr = open(L"GET", L"/");
         bool pinned = pr && WinHttpSendRequest(pr, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && PinOk(pr);
         if (pr) WinHttpCloseHandle(pr);
@@ -343,7 +343,7 @@ static ApiRes ApiCall(const char* method, const wchar_t* path, const std::string
     return r;
 }
 
-// выполнить функцию в UI-потоке
+
 static void UiPost(std::function<void()> f) {
     PostMessageW(g_hWnd, WM_APP_UI, 0, (LPARAM)new std::function<void()>(std::move(f)));
 }
@@ -360,7 +360,7 @@ static std::wstring ReadLineFile(const std::wstring& path) {
     return s;
 }
 
-// аватар хранится локально, путь к картинке привязан к логину
+
 static std::wstring AvatarFile(const std::wstring& u) {
     std::string b = Utf8(u);
     for (auto& ch : b) ch = (char)tolower((unsigned char)ch);
@@ -372,7 +372,7 @@ static void SaveAvatarPath() {
     if (f) { fputws(g_acc.avatar.c_str(), f); fclose(f); }
 }
 
-// постоянный id устройства: сервер создаёт под него отдельный WireGuard-пир
+
 static std::string DeviceId() {
     std::wstring p = DataPath(L"device.dat");
     std::wstring s = ReadLineFile(p);
@@ -830,9 +830,9 @@ static bool StartHiddenProcess(const std::wstring& exe, const std::wstring& args
 }
 
 static int DetectSocksPort(const std::string& cfg, int fallback) {
-    // server sends xray JSON with inbound port 10808 by contract
+    
     try {
-        // tiny parse: look for "port":10808 in inbounds
+        
         size_t p = cfg.find("\"inbounds\"");
         if (p == std::string::npos) p = 0;
         size_t q = cfg.find("\"port\"", p);
@@ -946,7 +946,7 @@ static void ConnectWorker() {
                 if (!ok) Sleep(400);
             }
             if (!ok) {
-                // don't hard-fail: tunnel may still be up but ICMP blocked; require process liveness
+                
                 ok = ProcessAlive(g_xrayProc) && ProcessAlive(g_hevProc);
             }
             if (!ok) { err = 5; StopTunnel(); }
