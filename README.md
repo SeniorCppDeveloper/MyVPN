@@ -1,5 +1,5 @@
 # MyVPN
 
-Gloam VPN — клиент для телефона и Windows. VLESS + Reality, свой API, пинг с графиком, снег в настройках.
+Gloam VPN — клиент для Windows, Android, iOS, Linux и macOS. VLESS + Reality, свой API, пинг с графиком, снег в настройках.
 
-Сервер: 45.9.117.198. Готовый Windows-клиент лежит в корне, исходник — main.cpp, Android — в папке phone/ANDROID.
+Сервер: 45.9.117.198. Windows: GloamVPN.exe и main.cpp, Android: phone/ANDROID, Linux и macOS: desktop/, iOS: ios/.

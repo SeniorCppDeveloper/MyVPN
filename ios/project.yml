@@ -1,0 +1,49 @@
+name: GloamVPN
+options:
+  bundleIdPrefix: com.nullvpn
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
+    SDKROOT: iphoneos
+targets:
+  GloamVPN:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+    entitlements:
+      path: GloamVPN.entitlements
+    dependencies:
+      - framework: Vendor/LibXray.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nullvpn.app
+        INFOPLIST_FILE: Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Bridge/libxray.h
+  GloamVPNExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extension
+      - path: Shared
+    entitlements:
+      path: GloamVPNExtension.entitlements
+    dependencies:
+      - framework: Vendor/LibXray.xcframework
+        embed: false
+      - package: Tun2SocksKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nullvpn.app.Tunnel
+        INFOPLIST_FILE: Extension/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Bridge/libxray.h
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
+packages:
+  Tun2SocksKit:
+    url: https://github.com/EbrahimTahernejad/Tun2SocksKit
+    from: "5.20.0"
