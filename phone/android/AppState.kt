@@ -239,7 +239,6 @@ class AppState(val ctx: Context) {
     var periodBar = 0f
     var shake = 0f
     var keyShake = 0f
-    var rip = 0f
     var pingFade = 1f
     var ping = -1
     var failStreak = 0
@@ -290,7 +289,7 @@ class AppState(val ctx: Context) {
     }
 
     fun hvOf(h: Hit): Float = hv[h.ordinal]
-    fun revealP(idx: Int): Float = ease((scrTime - idx * 0.055f) * 3.6f)
+    fun revealP(idx: Int): Float = ease((scrTime - idx * 0.025f) * 5f)
     fun shakeX(kind: Int): Float = when (kind) {
         1 -> sin(shake * 28f) * 8f * shake
         2 -> sin(keyShake * 28f) * 8f * keyShake
@@ -427,10 +426,7 @@ class AppState(val ctx: Context) {
                     logoutArmedUntil = now + 6000L
                 }
             }
-            Hit.CONNECT -> {
-                rip = 0.001f
-                toggle()
-            }
+            Hit.CONNECT -> toggle()
             Hit.AVATAR -> pickAvatar?.invoke()
             Hit.LOGIN -> submitAuth()
             Hit.SWITCH -> {
@@ -486,10 +482,6 @@ class AppState(val ctx: Context) {
         keyShake = max(0f, keyShake - dt * 2.2f)
         if (keyMsgT > 0f) keyMsgT = max(0f, keyMsgT - dt)
         pingFade = min(1f, pingFade + dt * 2.5f)
-        if (rip > 0f) {
-            rip += dt * 1.5f
-            if (rip >= 1f) rip = 0f
-        }
         val ms = maxScroll()
         if (appsScroll > ms) appsScroll = ms
         if (appsScroll < 0f) appsScroll = 0f
