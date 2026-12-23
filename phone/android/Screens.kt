@@ -45,13 +45,8 @@ fun DrawScope.paintAll(a: AppState) {
 }
 
 fun DrawScope.paintBackdrop(a: AppState) {
-    val y = a.areaH * 0.46f + sin(a.time * 0.11f) * 7f
-    val p = Path().apply {
-        moveTo(-40f, y + 30f)
-        cubicTo(W * 0.24f, y - 12f, W * 0.72f, y + 34f, W + 40f, y - 16f)
-    }
-    drawPath(p, A(7, 210, 210, 220), style = Stroke(7f))
-    drawPath(p, A(16, 210, 210, 220), style = Stroke(1f))
+    val y = a.areaH * 0.46f
+    drawLine(A(10, 210, 210, 220), Offset(0f, y), Offset(W, y), 1f)
 }
 
 fun DrawScope.gradButton(rc: Rc, r: Float, hv: Float, pressed: Boolean, ready: Boolean, label: String, size: Float, t: Float) {
@@ -106,11 +101,6 @@ fun DrawScope.paintAuth(a: AppState) {
         val ccy = ly + ls / 2f
         val cr = ls * 0.73f
         drawCircle(A(14, 210, 210, 220), cr, Offset(ccx, ccy), style = Stroke(1f))
-        drawArc(
-            A(56, 210, 210, 220), (t * 22f) % 360f, 130f, false,
-            Offset(ccx - cr, ccy - cr), Size(cr * 2f, cr * 2f),
-            style = Stroke(1.5f, cap = StrokeCap.Round)
-        )
         drawLogo(lx, ly, ls)
     }
 
@@ -206,18 +196,14 @@ fun DrawScope.paintMain(a: AppState) {
 
     val cx = L.pcx
     val cy = L.pcy
-    val r0 = L.pr
-    val hover = a.hvOf(Hit.CONNECT)
-    val r = r0 * (1f + hover * 0.03f - a.press * 0.05f)
+    val r = L.pr
 
-    reveal(a, 1, cx - r0 - 14f, cy - r0 - 14f, (r0 + 14f) * 2f, (r0 + 14f) * 2f) {
+    reveal(a, 1, cx - r - 14f, cy - r - 14f, (r + 14f) * 2f, (r + 14f) * 2f) {
         val ring = r + 12f
-        val head = ((t * 15f).toInt() % 36 + 36) % 36
         for (i in 0 until 36) {
             val ang = (i * 10f - 90f) * 0.01745329f
             val active = when (a.vstate) {
                 VState.ON -> i < 27
-                VState.CONNECTING -> (i - head + 36) % 36 < 9
                 else -> i % 9 == 0
             }
             val len = if (i % 9 == 0) 7f else 3f
@@ -232,23 +218,11 @@ fun DrawScope.paintMain(a: AppState) {
                 if (i % 9 == 0) 1.6f else 1f
             )
         }
-        if (a.rip > 0f) {
-            drawCircle(A(((1f - a.rip) * 120f).toInt(), 210, 210, 220), r + 8f + ease(a.rip) * 42f, Offset(cx, cy), style = Stroke(1f))
-        }
-        val breathe = if (a.vstate == VState.CONNECTING) 0.5f + 0.5f * sin(t * 2.6f) else 0f
-        drawCircle(mix(A(255, 18, 18, 22), A(255, 32, 32, 36), breathe), r, Offset(cx, cy))
+        drawCircle(A(255, 18, 18, 22), r, Offset(cx, cy))
         drawCircle(
-            A((148f + 46f * a.conn + 40f * breathe).toInt().coerceIn(0, 255), 210, 210, 220),
+            A((148f + 46f * a.conn).toInt().coerceIn(0, 255), 210, 210, 220),
             r, Offset(cx, cy), style = Stroke(1.4f)
         )
-        if (a.vstate != VState.OFF) {
-            drawArc(
-                A((90 + 65 * a.conn).toInt().coerceIn(0, 255), 210, 210, 220),
-                (t * 26f) % 360f, 58f, false,
-                Offset(cx - ring - 8f, cy - ring - 8f), Size((ring + 8f) * 2f, (ring + 8f) * 2f),
-                style = Stroke(2f, cap = StrokeCap.Round)
-            )
-        }
         val icy = cy - r * 0.14f
         val ir = r * 0.26f
         val sw = max(4f, r * 0.06f)
@@ -272,7 +246,7 @@ fun DrawScope.paintMain(a: AppState) {
             val secs = ((now - a.connectedAt) / 1000L).toInt()
             txt(String.format("%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60), cx - r, ty - 11f, r * 2f, 26f, 22f, WHITE)
         } else if (a.vstate == VState.CONNECTING) {
-            txt("ПОДКЛЮЧЕНИЕ" + ".".repeat(((t * 2f).toInt()) % 4), cx - r, ty - 9f, r * 2f, 18f, 15f, WHITE)
+            txt("ПОДКЛЮЧЕНИЕ", cx - r, ty - 9f, r * 2f, 18f, 15f, WHITE)
         } else {
             txt("ПОДКЛЮЧИТЬ", cx - r, ty - 9f, r * 2f, 18f, 17f, WHITE)
         }
@@ -299,12 +273,7 @@ fun DrawScope.paintMain(a: AppState) {
         val px = (W - pw) / 2f
         rr(px, sp.t, pw, sp.h, sp.h / 2f, tc.copy(alpha = 0.13f))
         rrS(px, sp.t, pw, sp.h, sp.h / 2f, tc.copy(alpha = 0.35f))
-        val dotA = when (a.vstate) {
-            VState.CONNECTING -> 0.5f + 0.5f * sin(t * 8f)
-            VState.ON -> 0.75f + 0.25f * sin(t * 2.5f)
-            else -> 1f
-        }
-        drawCircle(tc.copy(alpha = dotA), 4.5f, Offset(px + 20f, sp.t + sp.h / 2f))
+        drawCircle(tc, 4.5f, Offset(px + 20f, sp.t + sp.h / 2f))
         txt(shown, px + 30f, sp.t, pw - 30f, sp.h, 15f, tc)
     }
 
@@ -482,9 +451,7 @@ fun DrawScope.paintSub(a: AppState) {
 
     reveal(a, 1, L.statusCard.l, L.statusCard.t, L.statusCard.w, L.statusCard.h) {
         val c = L.statusCard
-        val breathe = 0.5f + 0.5f * sin(t * 1.8f)
-        val border = if (prem) mix(A(255, 120, 70, 210), A(255, 225, 160, 255), breathe)
-        else mix(A(255, 52, 38, 84), A(255, 92, 66, 150), breathe)
+        val border = if (prem) A(255, 180, 120, 235) else A(255, 52, 38, 84)
         card(
             c.l, c.t, c.w, c.h, 20f,
             if (prem) A(255, 36, 24, 66) else A(255, 20, 14, 36),
@@ -492,7 +459,7 @@ fun DrawScope.paintSub(a: AppState) {
             border, if (prem) 1.6f else 1f
         )
         val icx = c.l + 46f
-        val icy = c.t + c.h / 2f + sin(t * 2f) * 1.5f
+        val icy = c.t + c.h / 2f
         val ir = 28f
         drawCircle(
             dGrad(
@@ -526,7 +493,7 @@ fun DrawScope.paintSub(a: AppState) {
             val pw = 84f
             val px = c.r - 14f - pw
             val py = c.t + 16f
-            rr(px, py, pw, 24f, 12f, A((26f + 14f * breathe).toInt(), 255, 120, 145))
+            rr(px, py, pw, 24f, 12f, A(30, 255, 120, 145))
             rrS(px, py, pw, 24f, 12f, A(110, 255, 120, 145))
             txt("НЕ АКТИВНА", px, py, pw, 24f, 10f, A(255, 255, 140, 160))
         }
@@ -534,10 +501,9 @@ fun DrawScope.paintSub(a: AppState) {
 
     reveal(a, 2, L.trafficCard.l, L.trafficCard.t, L.trafficCard.w, L.trafficCard.h) {
         val c = L.trafficCard
-        val pulse = 0.5f + 0.5f * sin(t * 2f)
         card(
             c.l, c.t, c.w, c.h, 18f, A(255, 20, 14, 36), A(255, 9, 7, 16),
-            mix(A(255, 52, 38, 84), A(255, 110, 76, 190), if (prem) pulse else 0f)
+            if (prem) A(255, 110, 76, 190) else A(255, 52, 38, 84)
         )
         val now = nowUnix()
         val el = if (acc != null && acc.periodStart != 0L) now - acc.periodStart else 0L
@@ -786,9 +752,9 @@ fun DrawScope.paintApps(a: AppState) {
             val y = b.t + pr * 1.5f
             val w = b.w - pr * 4f
             val h = b.h - pr * 3f
-            rrB(x, y, w, h, 22f, dGrad(mix(A(255, 118, 52, 214), A(255, 150, 82, 244), hv), mix(A(255, 172, 80, 248), A(255, 214, 118, 255), hv), x, y, w, h))
-            rrS(x, y, w, h, 22f, A(70, 255, 255, 255))
-            txt("ПРИМЕНИТЬ И ПЕРЕПОДКЛЮЧИТЬ", x, y, w, h, 16f, WHITE)
+            rr(x, y, w, h, 16f, mix(A(255, 6, 6, 8), A(255, 20, 20, 24), hv))
+            rrS(x, y, w, h, 16f, mix(A(255, 58, 58, 66), A(255, 120, 120, 132), hv), 1.2f)
+            txt("ПРИМЕНИТЬ И ПЕРЕПОДКЛЮЧИТЬ", x, y, w, h, 16f, mix(A(255, 205, 205, 215), WHITE, hv))
         }
     }
 }
