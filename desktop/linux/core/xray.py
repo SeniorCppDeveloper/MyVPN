@@ -25,7 +25,6 @@ def find_binary(name):
     candidates.append(Path.home() / ".local" / "bin" / name)
     base = Path(__file__).resolve().parents[2]
     candidates.append(base / "bin" / name)
-    candidates.append(base / "desktop" / "bin" / name)
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
