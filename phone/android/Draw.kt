@@ -262,6 +262,5 @@ fun curvePath(p: List<Offset>, tension: Float): Path {
 
 fun DrawScope.reveal(a: AppState, idx: Int, x: Float, y: Float, w: Float, h: Float, block: DrawScope.() -> Unit) {
     val p = a.revealP(idx)
-    withTransform({ translate(0f, (1f - p) * 7f) }) { block() }
-    if (p < 0.999f) drawRect(A(((1f - p) * 250f).toInt(), 3, 3, 4), Offset(x - 4f, y), Size(w + 8f, h + 10f))
+    withTransform({ translate(0f, (1f - p) * 2f) }) { block() }
 }
