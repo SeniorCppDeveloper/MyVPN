@@ -11,6 +11,11 @@ from core import api, config, tun, xray
 
 
 def auth(user, password, register):
+    user = user.strip()
+    if register and len(user) < 3:
+        raise RuntimeError("Логин: минимум 3 символа")
+    if register and len(password) < 6:
+        raise RuntimeError("Пароль: минимум 6 символов")
     path = "/api/register" if register else "/api/login"
     res = api.call("POST", path, body={"login": user, "password": password})
     token = res.get("token")
@@ -22,7 +27,7 @@ def auth(user, password, register):
     st["account"] = me
     config.save_state(st)
     print(me.get("login", user))
-    print("Подписка до:", time.strftime("%d.%m.%Y", time.localtime(me.get("sub_expire", 0))))
+    print(sub_label(me))
 
 
 def show_me():
@@ -33,9 +38,25 @@ def show_me():
     print(json.dumps(me, ensure_ascii=False, indent=2))
 
 
+def sub_label(acc):
+    left = int(acc.get("sub_expire") or 0) - int(time.time())
+    if left <= 0:
+        return "Нет подписки"
+    return "Подписка: %s дн." % ((left + 86399) // 86400)
+
+
 def redeem(key):
-    res = api.call("POST", "/api/redeem", token=require_token(), body={"key": key})
-    print("Активировано: +%s дн." % res.get("days", 0))
+    clean = "".join(c for c in key.upper() if ("A" <= c <= "Z" or "2" <= c <= "7"))[:20]
+    if len(clean) != 20:
+        raise RuntimeError("Неверный формат ключа")
+    token = require_token()
+    res = api.call("POST", "/api/redeem", token=token, body={"key": clean})
+    st = config.load_state()
+    acc = st.get("account") or {}
+    acc["sub_expire"] = res.get("sub_expire", acc.get("sub_expire", 0))
+    st["account"] = acc
+    config.save_state(st)
+    print("Ключ активирован: +%s дн." % res.get("days", 0))
 
 
 def logout():
@@ -109,7 +130,7 @@ def status():
     st = config.load_state()
     acc = st.get("account") or {}
     print("Логин:", acc.get("login", "-"))
-    print("Подписка до:", time.strftime("%d.%m.%Y", time.localtime(acc.get("sub_expire", 0))))
+    print(sub_label(acc))
     print("Токен:", "есть" if st.get("token") else "нет")
 
 

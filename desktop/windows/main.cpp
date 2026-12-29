@@ -49,8 +49,26 @@ using std::max;
 using namespace Gdiplus;
 
 static const int W = 520;
-static const int H = 620;
+static const int H = 720;
 static const int TITLE_H = 44;
+
+static const Color K_BG(255, 14, 18, 32);
+static const Color K_CARD(255, 26, 32, 51);
+static const Color K_INK(255, 238, 240, 246);
+static const Color K_MUTED(255, 138, 147, 173);
+static const Color K_MINT(255, 94, 230, 181);
+static const Color K_AMBER(255, 255, 193, 102);
+static const Color K_RED(255, 255, 122, 133);
+static const Color K_VIOLET(255, 124, 108, 255);
+static const Color K_BLUE(255, 63, 169, 245);
+static const Color K_DISC1(255, 229, 86, 109);
+static const Color K_DISC2(255, 184, 62, 122);
+static const Color K_CROWN(255, 255, 215, 122);
+static const Color K_SUB_A1(255, 75, 63, 196);
+static const Color K_SUB_A2(255, 31, 111, 178);
+static const Color K_SUB_I1(255, 42, 49, 80);
+static const Color K_SUB_I2(255, 26, 32, 51);
+static const Color K_ICON_CHECK(255, 75, 63, 196);
 
 static const wchar_t* BUY_URL = L"https://funpay.com/users/17807093/";
 static const long long PERIOD_SEC = 30LL * 86400LL;
@@ -64,8 +82,9 @@ enum State { ST_OFF, ST_CONNECTING, ST_ON };
 enum ScreenState { SCR_LOGIN, SCR_REGISTER, SCR_MAIN, SCR_SUB, SCR_SETTINGS };
 
 enum Hit {
-    H_NONE = 0, H_CLOSE, H_MIN, H_CHIP, H_MENU_SUB, H_MENU_OUT, H_CONNECT, H_EDIT_AVATAR,
-    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK, H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_SETTINGS, H_SNOW, H_LOGOUT_NO, H_COUNT
+    H_NONE = 0, H_CLOSE, H_MIN, H_CONNECT, H_EDIT_AVATAR, H_SETTINGS, H_SUBCARD,
+    H_LOGIN, H_SWITCH, H_FIELD_USER, H_FIELD_PASS, H_BUY, H_BACK,
+    H_PLAN0, H_PLAN1, H_PLAN2, H_FIELD_KEY, H_ACTIVATE, H_SNOW, H_LOGOUT, H_STAY, H_COUNT
 };
 
 struct Particle { float x, y, r, speed, phase, alpha; };
@@ -96,15 +115,19 @@ static ULONGLONG g_keyLock = 0;
 
 static Hit   g_hit = H_NONE, g_down = H_NONE;
 static float g_hv[H_COUNT] = {};
-static bool  g_tracking = false, g_closing = false, g_menuOpen = false;
+static float g_pressAnim[H_COUNT] = {};
+static bool  g_tracking = false, g_closing = false;
 static bool  g_snowEnabled = true;
-static ULONGLONG g_logoutArmedUntil = 0;
+static bool  g_confirmLogout = false;
+static float g_scroll = 0.f;
+static bool  g_dragScroll = false;
 static int   g_selPlan = 1;
 static float g_planSel[3] = { 0.f, 1.f, 0.f };
 static float g_focus[3] = { 1.f, 0.f, 0.f };
 
 static float g_time = 0.f, g_press = 0.f, g_conn = 0.f, g_pingFade = 1.f, g_alpha = 0.f;
-static float g_menuAnim = 0.f, g_scrTime = 0.f, g_shake = 0.f, g_keyShake = 0.f, g_periodBar = 0.f;
+static Color g_heroColor(255, 138, 147, 173);
+static float g_scrTime = 0.f, g_shake = 0.f, g_keyShake = 0.f, g_periodBar = 0.f;
 static float g_priceShown = 0.f, g_trafficShown = 0.f, g_rip = 0.f;
 static BYTE  g_lastA = 0;
 
@@ -119,7 +142,9 @@ static float   g_downSpeed = 0.f, g_upSpeed = 0.f;
 
 static ULONG_PTR   g_gdipToken = 0;
 static FontFamily* g_ff = nullptr;
-static Font *g_fBrand, *g_fBtn, *g_fStatus, *g_fTimer, *g_fSmall, *g_fBar, *g_fPing, *g_fInput;
+static FontFamily* g_ffSemi = nullptr;
+static FontFamily* g_ffSym = nullptr;
+static std::vector<std::pair<int, Font*>> g_fonts;
 
 static HANDLE g_xrayProc = nullptr;
 static HANDLE g_hevProc = nullptr;
@@ -534,79 +559,6 @@ static void Glow(Graphics& g, float x, float y, float w, float h, float r, Color
     }
 }
 
-struct Reveal {
-    Graphics& g;
-    GraphicsState st;
-    float p;
-    RectF r;
-    Reveal(Graphics& gg, int idx, RectF rr) : g(gg), r(rr) {
-        p = Ease((g_scrTime - idx * 0.07f) * 3.2f);
-        st = g.Save();
-        g.TranslateTransform(0.f, (1.f - p) * 10.f);
-    }
-    ~Reveal() {
-        g.Restore(st);
-        if (p < 0.999f) {
-            SolidBrush v(Color((BYTE)((1.f - p) * 255.f), 9, 6, 20));
-            g.FillRectangle(&v, r.X - 4.f, r.Y, r.Width + 8.f, r.Height + 10.f);
-        }
-    }
-};
-
-static void IconCrown(Graphics& g, float cx, float cy, Color c) {
-    Pen p(c, 1.7f);
-    p.SetLineJoin(LineJoinRound);
-    PointF pts[7] = { PointF(cx - 8.f, cy + 5.f), PointF(cx - 8.f, cy - 4.f), PointF(cx - 3.f, cy + 1.f),
-                      PointF(cx, cy - 6.f), PointF(cx + 3.f, cy + 1.f), PointF(cx + 8.f, cy - 4.f), PointF(cx + 8.f, cy + 5.f) };
-    g.DrawPolygon(&p, pts, 7);
-}
-
-static void IconLogout(Graphics& g, float cx, float cy, Color c) {
-    Pen p(c, 1.8f);
-    p.SetStartCap(LineCapRound);
-    p.SetEndCap(LineCapRound);
-    p.SetLineJoin(LineJoinRound);
-    PointF door[4] = { PointF(cx - 1.f, cy - 7.f), PointF(cx - 7.f, cy - 7.f), PointF(cx - 7.f, cy + 7.f), PointF(cx - 1.f, cy + 7.f) };
-    g.DrawLines(&p, door, 4);
-    g.DrawLine(&p, cx - 3.f, cy, cx + 8.f, cy);
-    PointF head[3] = { PointF(cx + 4.f, cy - 4.f), PointF(cx + 8.f, cy), PointF(cx + 4.f, cy + 4.f) };
-    g.DrawLines(&p, head, 3);
-}
-
-static void IconUser(Graphics& g, float cx, float cy, Color c) {
-    Pen p(c, 1.7f);
-    g.DrawEllipse(&p, cx - 3.5f, cy - 8.f, 7.f, 7.f);
-    g.DrawArc(&p, cx - 7.f, cy + 1.f, 14.f, 12.f, 180.f, 180.f);
-}
-
-static void IconLock(Graphics& g, float cx, float cy, Color c) {
-    Pen p(c, 1.7f);
-    g.DrawArc(&p, cx - 4.f, cy - 8.f, 8.f, 12.f, 180.f, 180.f);
-    GraphicsPath lp;
-    RoundRectPath(lp, cx - 6.f, cy - 1.f, 12.f, 9.f, 2.f);
-    g.DrawPath(&p, &lp);
-}
-
-static void IconCheck(Graphics& g, float cx, float cy, Color c, float w = 1.8f) {
-    Pen p(c, w);
-    p.SetStartCap(LineCapRound);
-    p.SetEndCap(LineCapRound);
-    p.SetLineJoin(LineJoinRound);
-    PointF pts[3] = { PointF(cx - 4.f, cy), PointF(cx - 1.f, cy + 3.f), PointF(cx + 4.f, cy - 3.f) };
-    g.DrawLines(&p, pts, 3);
-}
-
-static void IconArrow(Graphics& g, float cx, float cy, bool up, Color c) {
-    Pen p(c, 1.6f);
-    p.SetStartCap(LineCapRound);
-    p.SetEndCap(LineCapRound);
-    p.SetLineJoin(LineJoinRound);
-    float s = up ? -1.f : 1.f;
-    g.DrawLine(&p, cx, cy - 4.f * s, cx, cy + 4.f * s);
-    PointF head[3] = { PointF(cx - 3.f, cy + 1.f * s), PointF(cx, cy + 4.f * s), PointF(cx + 3.f, cy + 1.f * s) };
-    g.DrawLines(&p, head, 3);
-}
-
 static void DrawAvatar(Graphics& g, float cx, float cy, float r) {
     if (!g_avatarBitmap) return;
     GraphicsPath disc;
@@ -617,14 +569,48 @@ static void DrawAvatar(Graphics& g, float cx, float cy, float r) {
     g.ResetClip();
 }
 
+static Font* GetFont(float size, bool bold = false, bool sym = false) {
+    FontFamily* fam = g_ff;
+    int style = bold ? FontStyleBold : FontStyleRegular;
+    if (sym && g_ffSym) {
+        fam = g_ffSym;
+        style = FontStyleRegular;
+    } else if (bold && g_ffSemi) {
+        fam = g_ffSemi;
+        style = FontStyleRegular;
+    }
+    int key = (int)(size * 10.f) | (bold ? 1 << 16 : 0) | (sym ? 1 << 17 : 0);
+    for (auto& kv : g_fonts) if (kv.first == key) return kv.second;
+    Font* f = new Font(fam, size, style, UnitPixel);
+    g_fonts.push_back({ key, f });
+    return f;
+}
+
 static void DrawLogo(Graphics& g, float x, float y, float sz) {
+    float s = sz / 108.f;
     GraphicsPath lp;
-    RoundRectPath(lp, x, y, sz, sz, sz * 0.3f);
-    LinearGradientBrush lb(RectF(x, y, sz, sz), Color(255, 28, 28, 32),
-        Color(255, 10, 10, 13), LinearGradientModeForwardDiagonal);
+    RoundRectPath(lp, x, y, sz, sz, sz * 0.23f);
+    LinearGradientBrush lb(RectF(x, y, sz, sz), K_VIOLET, K_BLUE, LinearGradientModeForwardDiagonal);
     g.FillPath(&lb, &lp);
-    Font f(g_ff, sz * 0.62f, FontStyleBold, UnitPixel);
-    Txt(g, L"G", &f, RectF(x, y, sz, sz), Color(255, 255, 255, 255));
+
+    GraphicsPath sh;
+    sh.AddLine(x + 54.f * s, y + 27.f * s, x + 77.f * s, y + 35.f * s);
+    sh.AddLine(x + 77.f * s, y + 35.f * s, x + 77.f * s, y + 53.f * s);
+    sh.AddBezier(PointF(x + 77.f * s, y + 53.f * s), PointF(x + 77.f * s, y + 68.f * s),
+        PointF(x + 68.f * s, y + 76.f * s), PointF(x + 54.f * s, y + 82.f * s));
+    sh.AddBezier(PointF(x + 54.f * s, y + 82.f * s), PointF(x + 40.f * s, y + 76.f * s),
+        PointF(x + 31.f * s, y + 68.f * s), PointF(x + 31.f * s, y + 53.f * s));
+    sh.AddLine(x + 31.f * s, y + 53.f * s, x + 31.f * s, y + 35.f * s);
+    sh.CloseFigure();
+    SolidBrush wb(Color(255, 255, 255, 255));
+    g.FillPath(&wb, &sh);
+
+    Pen cp(K_ICON_CHECK, std::max(1.f, 6.f * s));
+    cp.SetStartCap(LineCapRound);
+    cp.SetEndCap(LineCapRound);
+    cp.SetLineJoin(LineJoinRound);
+    PointF pts[3] = { PointF(x + 43.f * s, y + 53.f * s), PointF(x + 51.f * s, y + 61.f * s), PointF(x + 66.f * s, y + 46.f * s) };
+    g.DrawLines(&cp, pts, 3);
 }
 
 static HICON MakeIcon(int size) {
@@ -634,72 +620,176 @@ static HICON MakeIcon(int size) {
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAlias);
         g.Clear(Color(0, 0, 0, 0));
-        DrawLogo(g, 1.f, 1.f, (float)size - 2.f);
+        DrawLogo(g, 0.f, 0.f, (float)size);
     }
     HICON h = nullptr;
     bmp.GetHICON(&h);
     return h;
 }
 
-static RECT BtnRect() { int w = 300, h = 76; int x = (W - w) / 2; return { x, 262, x + w, 262 + h }; }
-static RECT SettingsRect() { return { W / 2 - 60, 148, W / 2 + 60, 186 }; }
-static RECT SnowRect() { return { 40, 126, 480, 222 }; }
-static RECT LogoutRect() { return { 110, 428, 410, 474 }; }
 static RECT CloseRect() { return { W - 50, 8, W - 14, 36 }; }
 static RECT MinRect() { return { W - 92, 8, W - 56, 36 }; }
-static RECT EditAvatarRect() { return { W / 2 + 22, 100 + 22, W / 2 + 52, 100 + 52 }; }
-static RECT LoginBtnRect() { return { 110, 380, 410, 430 }; }
-static RECT RegBtnRect() { return { 110, 460, 410, 490 }; }
-static RECT FieldUserRect() { return { 110, 230, 410, 280 }; }
-static RECT FieldPassRect() { return { 110, 300, 410, 350 }; }
-static RECT ChipRect() { return { W - 266, 8, W - 98, 36 }; }
-static RECT MenuPanelRect() { return { W - 14 - 190, TITLE_H + 2, W - 14, TITLE_H + 2 + 6 + 44 + 6 }; }
-static RECT MenuItemRect(int i) {
-    RECT p = MenuPanelRect();
-    int top = p.top + 6 + i * 44;
-    return { p.left + 6, top, p.right - 6, top + 44 };
-}
-static RECT BackRect() { return { 20, 54, 56, 90 }; }
-static RECT PlanRect(int i) { int x = 40 + i * 151; return { x, 300, x + 138, 408 }; }
-static RECT BuyRect() { return { 110, 428, 410, 474 }; }
-static RECT KeyFieldRect() { return { 40, 512, 352, 560 }; }
-static RECT ActivateRect() { return { 360, 512, 480, 560 }; }
 
 static bool In(const RECT& r, POINT p) { return PtInRect(&r, p) != 0; }
+
+static float LineH(float sz) { return floorf(sz * 1.34f + 0.5f); }
+
+static bool InRf(const RectF& r, const POINT& p) {
+    return p.x >= r.X && p.x < r.X + r.Width && p.y >= r.Y && p.y < r.Y + r.Height;
+}
+
+static std::wstring KeyDisplay(const std::wstring& raw) {
+    std::wstring out;
+    for (size_t i = 0; i < raw.size(); i++) {
+        if (i > 0 && i % 5 == 0) out += L'-';
+        out += raw[i];
+    }
+    return out;
+}
+
+static float SubRowH(bool active, bool clickable) {
+    float h = std::max(44.f, LineH(19.f) + LineH(13.f));
+    if (active) h = std::max(h, LineH(24.f));
+    else if (clickable) h = std::max(h, LineH(28.f));
+    return h;
+}
+
+static float SubCardH(bool active, bool clickable) {
+    return 20.f + SubRowH(active, clickable) + (active ? (18.f + 6.f + 10.f + LineH(13.f)) : 0.f) + 20.f;
+}
+
+static float LineRowH() { return 18.f + LineH(16.f) + LineH(13.f) + 18.f; }
+
+struct ScreenUi {
+    float contentH = 0.f;
+    RectF authTitle, authSub, userField, passField, authErr, authBtn, switchBtn;
+    RectF avatar, userText, subText, gear, hero, heroShield, heroStatus, heroSub, connectBtn, mainSubCard, stats, statsGraph;
+    RectF subBack, subCard, planTitle, planRows[3], buyBtn, keyHint, keyField, activateBtn, keyMsg;
+    RectF setBack, snowLine, logoutBtn, stayBtn;
+    bool hasAuthErr = false, hasKeyMsg = false, statsVisible = false, stayVisible = false, subCardClickable = false;
+};
+
+static void ComputeUi(ScreenUi& s) {
+    const float L = 20.f, Wd = (float)W - 40.f;
+    float cur = 20.f;
+    auto next = [&](float h, float x, float w) -> RectF {
+        RectF r(x, cur, w, h);
+        cur += h + 14.f;
+        return r;
+    };
+    auto wide = [&](float h) -> RectF { return next(h, L, Wd); };
+
+    if (g_screen == SCR_LOGIN || g_screen == SCR_REGISTER) {
+        cur += 48.f + 14.f;
+        s.authTitle = wide(LineH(40.f));
+        s.authSub = wide(LineH(16.f));
+        cur += 16.f + 14.f;
+        s.userField = wide(54.f);
+        s.passField = wide(54.f);
+        s.hasAuthErr = !g_loginError.empty();
+        if (s.hasAuthErr) s.authErr = wide(LineH(14.f));
+        s.authBtn = wide(60.f);
+        s.switchBtn = wide(60.f);
+    } else if (g_screen == SCR_MAIN) {
+        float gearH = LineH(24.f) + 20.f;
+        float rowH = std::max(48.f, gearH);
+        float topY = cur;
+        s.avatar = RectF(L, topY + (rowH - 48.f) * 0.5f, 48.f, 48.f);
+        s.gear = RectF(L + Wd - gearH, topY + (rowH - gearH) * 0.5f, gearH, gearH);
+        float tx = L + 48.f + 12.f, tw = s.gear.X - 12.f - tx;
+        s.userText = RectF(tx, topY + (rowH - LineH(16.f) - LineH(13.f)) * 0.5f, tw, LineH(16.f));
+        s.subText = RectF(tx, s.userText.Y + LineH(16.f), tw, LineH(13.f));
+        cur += rowH + 14.f;
+
+        float iw = Wd - 48.f, ix = L + 24.f;
+        float heroH = 24.f + 108.f + 16.f + LineH(26.f) + LineH(14.f) + 22.f + 60.f + 24.f;
+        s.hero = RectF(L, cur, Wd, heroH);
+        s.heroShield = RectF((float)W * 0.5f - 48.f, cur + 24.f, 96.f, 108.f);
+        s.heroStatus = RectF(ix, s.heroShield.Y + 108.f + 16.f, iw, LineH(26.f));
+        s.heroSub = RectF(ix, s.heroStatus.Y + LineH(26.f), iw, LineH(14.f));
+        s.connectBtn = RectF(ix, s.heroSub.Y + LineH(14.f) + 22.f, iw, 60.f);
+        cur += heroH + 14.f;
+
+        s.mainSubCard = wide(SubCardH(IsPremium(), true));
+        s.subCardClickable = true;
+
+        bool on = (g_state == ST_ON);
+        s.statsVisible = on;
+        if (on) {
+            float colH = LineH(12.f) + LineH(17.f);
+            float hasGraph = (g_pings.size() > 1) ? 1.f : 0.f;
+            float sh = 18.f + colH + (hasGraph > 0.f ? 14.f + 40.f : 0.f) + 18.f;
+            s.stats = RectF(L, cur, Wd, sh);
+            s.statsGraph = RectF(L + 18.f, s.stats.Y + 18.f + colH + 14.f, Wd - 36.f, 40.f);
+            cur += sh + 14.f;
+        }
+    } else if (g_screen == SCR_SUB) {
+        s.subBack = next(48.f, L, 48.f);
+        s.subCard = wide(SubCardH(IsPremium(), false));
+        s.planTitle = wide(8.f + LineH(18.f));
+        float rowH = std::max(std::max(LineH(18.f), LineH(12.f) + 4.f) + LineH(13.f), LineH(22.f)) + 36.f;
+        for (int i = 0; i < 3; i++) s.planRows[i] = wide(rowH);
+        s.buyBtn = wide(60.f);
+        s.keyHint = wide(LineH(14.f));
+        s.keyField = wide(54.f);
+        s.activateBtn = wide(60.f);
+        s.hasKeyMsg = g_keyMsgT > 0.f && !g_keyMsg.empty();
+        if (s.hasKeyMsg) s.keyMsg = wide(LineH(14.f));
+    } else if (g_screen == SCR_SETTINGS) {
+        s.setBack = next(48.f, L, 48.f);
+        s.snowLine = wide(LineRowH());
+        s.logoutBtn = wide(60.f);
+        s.stayVisible = g_confirmLogout;
+        if (s.stayVisible) s.stayBtn = wide(60.f);
+    }
+    s.contentH = cur - 14.f + 20.f;
+}
+
+static float MaxScroll(const ScreenUi& s) {
+    return std::max(0.f, s.contentH - (float)(H - TITLE_H));
+}
+
+static bool ScrollbarHit(const POINT& p) {
+    if (p.y < TITLE_H || p.x < W - 18) return false;
+    ScreenUi s; ComputeUi(s);
+    return MaxScroll(s) > 0.5f;
+}
 
 static Hit HitTest(POINT p) {
     if (In(CloseRect(), p)) return H_CLOSE;
     if (In(MinRect(), p)) return H_MIN;
+    if (p.y < TITLE_H || p.y >= H || p.x < 0 || p.x >= W) return H_NONE;
+
+    ScreenUi s; ComputeUi(s);
+    POINT cp = p;
+    cp.y = (LONG)((float)p.y - (float)TITLE_H + g_scroll);
+
     switch (g_screen) {
     case SCR_LOGIN:
     case SCR_REGISTER:
-        if (In(LoginBtnRect(), p)) return H_LOGIN;
-        if (In(RegBtnRect(), p)) return H_SWITCH;
-        if (In(FieldUserRect(), p)) return H_FIELD_USER;
-        if (In(FieldPassRect(), p)) return H_FIELD_PASS;
+        if (InRf(s.authBtn, cp)) return H_LOGIN;
+        if (InRf(s.switchBtn, cp)) return H_SWITCH;
+        if (InRf(s.userField, cp)) return H_FIELD_USER;
+        if (InRf(s.passField, cp)) return H_FIELD_PASS;
         break;
     case SCR_MAIN:
-        if (g_menuOpen && In(MenuItemRect(0), p)) return H_MENU_SUB;
-        if (In(SettingsRect(), p)) return H_SETTINGS;
-        if (In(ChipRect(), p)) return H_CHIP;
-        if (In(BtnRect(), p)) return H_CONNECT;
-        if (In(EditAvatarRect(), p)) return H_EDIT_AVATAR;
-        break;
-    case SCR_SETTINGS:
-        if (In(BackRect(), p)) return H_BACK;
-        if (In(SnowRect(), p)) return H_SNOW;
-        if (In(LogoutRect(), p)) {
-            if (GetTickCount64() < g_logoutArmedUntil)
-                return p.x < (LogoutRect().left + LogoutRect().right) / 2 ? H_LOGOUT_NO : H_MENU_OUT;
-            return H_MENU_OUT;
-        }
+        if (InRf(s.avatar, cp)) return H_EDIT_AVATAR;
+        if (InRf(s.gear, cp)) return H_SETTINGS;
+        if (InRf(s.connectBtn, cp)) return H_CONNECT;
+        if (s.subCardClickable && InRf(s.mainSubCard, cp)) return H_SUBCARD;
         break;
     case SCR_SUB:
-        if (In(BackRect(), p)) return H_BACK;
-        if (In(BuyRect(), p)) return H_BUY;
-        if (In(KeyFieldRect(), p)) return H_FIELD_KEY;
-        if (In(ActivateRect(), p)) return H_ACTIVATE;
-        for (int i = 0; i < 3; i++) if (In(PlanRect(i), p)) return (Hit)(H_PLAN0 + i);
+        if (InRf(s.subBack, cp)) return H_BACK;
+        for (int i = 0; i < 3; i++) if (InRf(s.planRows[i], cp)) return (Hit)(H_PLAN0 + i);
+        if (InRf(s.buyBtn, cp)) return H_BUY;
+        if (InRf(s.keyField, cp)) return H_FIELD_KEY;
+        if (InRf(s.activateBtn, cp)) return H_ACTIVATE;
+        break;
+    case SCR_SETTINGS:
+        if (InRf(s.setBack, cp)) return H_BACK;
+        if (InRf(s.snowLine, cp)) return H_SNOW;
+        if (InRf(s.logoutBtn, cp)) return H_LOGOUT;
+        if (s.stayVisible && InRf(s.stayBtn, cp)) return H_STAY;
         break;
     }
     return H_NONE;
@@ -709,9 +799,10 @@ static void GoTo(ScreenState s) {
     if (g_screen != s) {
         g_screen = s;
         g_scrTime = 0.f;
-        g_menuOpen = false;
-        if (s == SCR_SUB) { g_keyFocus = true; g_keyMsg.clear(); g_keyMsgT = 0.f; }
-        if (s != SCR_SETTINGS) g_logoutArmedUntil = 0;
+        g_scroll = 0.f;
+        g_confirmLogout = false;
+        g_keyFocus = false;
+        if (s == SCR_SUB) { g_keyMsg.clear(); g_keyMsgT = 0.f; }
     }
 }
 
@@ -724,18 +815,18 @@ static void AddPing(int p) {
 
 static void ShowError(int code) {
     switch (code) {
-    case 1:  g_errMsg = L"Missing xray.exe / hev-socks5-tunnel.exe / wintun.dll"; break;
-    case 2:  g_errMsg = L"Failed to write config"; break;
-    case 3:  g_errMsg = L"VPN process start failed"; break;
-    case 5:  g_errMsg = L"Server not responding"; break;
-    case 6:  g_errMsg = L"Failed to configure routes"; break;
-    case 7:  g_errMsg = L"Subscription expired"; break;
+    case 1:  g_errMsg = L"Не найдены xray.exe / hev-socks5-tunnel.exe / wintun.dll"; break;
+    case 2:  g_errMsg = L"Не удалось записать конфиг"; break;
+    case 3:  g_errMsg = L"Не удалось запустить VPN"; break;
+    case 5:  g_errMsg = L"Сервер не отвечает"; break;
+    case 6:  g_errMsg = L"Не удалось настроить маршруты"; break;
+    case 7:  g_errMsg = L"Подписка истекла"; break;
     case 8:  g_errMsg = g_errText.c_str(); break;
-    case 9:  g_errMsg = L"Run as administrator"; break;
-    case 10: g_errMsg = L"No network gateway found"; break;
-    default: g_errMsg = L"Connection error"; break;
+    case 9:  g_errMsg = L"Запустите от имени администратора"; break;
+    case 10: g_errMsg = L"Не найден сетевой шлюз"; break;
+    default: g_errMsg = L"Ошибка подключения"; break;
     }
-    g_errUntil = GetTickCount64() + 7000;
+    g_errUntil = GetTickCount64() + 12000;
 }
 
 static bool FileExists(const std::wstring& p) {
@@ -1235,8 +1326,8 @@ static void ConnectWorker() {
         std::string cfg;
         if (!c.ok || !JStr(c.body, "config", cfg) || cfg.empty()) {
             authLost = (c.code == 401);
-            g_errText = authLost ? L"Session expired, sign in again"
-                      : (c.ok ? L"Server did not return config" : c.err);
+            g_errText = authLost ? L"Сессия истекла, войдите снова"
+                      : (c.ok ? L"Сервер не вернул конфиг" : c.err);
             err = 8;
         } else {
             g_socksPort = DetectSocksPort(cfg, 10808);
@@ -1287,7 +1378,7 @@ static void ConnectWorker() {
 
     WSACleanup();
     PostMessageW(g_hWnd, WM_APP_CONNECTED, (WPARAM)err, 0);
-    if (authLost) UiPost([] { ForceLogout(L"Session expired, sign in again"); });
+    if (authLost) UiPost([] { ForceLogout(L"Сессия истекла, войдите снова"); });
     g_workers--;
 }
 
@@ -1369,7 +1460,7 @@ static void RefreshMe() {
         UiPost([r] {
             g_refreshing = false;
             if (r.ok) ApplyMe(r.body);
-            else if (r.code == 401) ForceLogout(L"Session expired, sign in again");
+            else if (r.code == 401) ForceLogout(L"Сессия истекла, войдите снова");
         });
     }).detach();
 }
@@ -1430,7 +1521,7 @@ static void RedeemKey() {
                 swprintf_s(b, L"Ключ активирован: +%d дн.", (int)JNum(r.body, "days"));
                 KeyResult(true, b);
                 RefreshMe();
-            } else if (r.code == 401) ForceLogout(L"Session expired, sign in again");
+            } else if (r.code == 401) ForceLogout(L"Сессия истекла, войдите снова");
             else KeyResult(false, r.err);
         });
     }).detach();
@@ -1505,19 +1596,13 @@ static void Activate(Hit h) {
     switch (h) {
     case H_CLOSE: StartClose(); break;
     case H_MIN:   ShowWindow(g_hWnd, SW_MINIMIZE); break;
-    case H_CHIP:  g_menuOpen = !g_menuOpen; break;
-    case H_MENU_SUB: GoTo(SCR_SUB); break;
-    case H_MENU_OUT:
-        if (GetTickCount64() < g_logoutArmedUntil) { g_logoutArmedUntil = 0; Logout(); }
-        else g_logoutArmedUntil = GetTickCount64() + 6000;
-        break;
-    case H_LOGOUT_NO: g_logoutArmedUntil = 0; break;
     case H_SETTINGS: GoTo(SCR_SETTINGS); break;
+    case H_SUBCARD: GoTo(SCR_SUB); break;
     case H_SNOW:
         g_snowEnabled = !g_snowEnabled;
         SaveSnow(g_snowEnabled);
         break;
-    case H_CONNECT: g_rip = 0.001f; ToggleConnection(); break;
+    case H_CONNECT: ToggleConnection(); break;
     case H_EDIT_AVATAR: SelectAvatar(); break;
     case H_LOGIN: SubmitAuth(); break;
     case H_SWITCH:
@@ -1528,6 +1613,11 @@ static void Activate(Hit h) {
     case H_ACTIVATE: RedeemKey(); break;
     case H_BACK: GoTo(SCR_MAIN); break;
     case H_PLAN0: case H_PLAN1: case H_PLAN2: g_selPlan = h - H_PLAN0; break;
+    case H_LOGOUT:
+        if (g_confirmLogout) { g_confirmLogout = false; Logout(); }
+        else g_confirmLogout = true;
+        break;
+    case H_STAY: g_confirmLogout = false; break;
     default: break;
     }
 }
@@ -1537,11 +1627,12 @@ static void Update(float dt) {
     g_scrTime += dt;
     ULONGLONG now = GetTickCount64();
 
-    for (int i = 0; i < H_COUNT; i++) Approach(g_hv[i], g_hit == i ? 1.f : 0.f, 14.f, dt);
+    for (int i = 0; i < H_COUNT; i++) {
+        Approach(g_hv[i], g_hit == i ? 1.f : 0.f, 14.f, dt);
+        Approach(g_pressAnim[i], (g_down == i && g_hit == i) ? 1.f : 0.f, 20.f, dt);
+    }
     Approach(g_press, (g_down == H_CONNECT && g_hit == H_CONNECT) ? 1.f : 0.f, 22.f, dt);
     Approach(g_conn, g_state == ST_ON ? 1.f : (g_state == ST_CONNECTING ? 0.35f : 0.f), 5.f, dt);
-    if (g_screen != SCR_MAIN) g_menuOpen = false;
-    Approach(g_menuAnim, g_menuOpen ? 1.f : 0.f, 16.f, dt);
     for (int i = 0; i < 3; i++) Approach(g_planSel[i], g_selPlan == i ? 1.f : 0.f, 12.f, dt);
     bool auth = g_screen == SCR_LOGIN || g_screen == SCR_REGISTER;
     Approach(g_focus[0], (auth && g_inputFocusUser) ? 1.f : 0.f, 12.f, dt);
@@ -1553,6 +1644,13 @@ static void Update(float dt) {
     if (g_keyMsgT > 0.f) g_keyMsgT = std::max(0.f, g_keyMsgT - dt);
     g_pingFade = std::min(1.f, g_pingFade + dt * 2.5f);
     if (g_rip > 0.f) { g_rip += dt * 1.5f; if (g_rip >= 1.f) g_rip = 0.f; }
+
+    Color hc = g_state == ST_ON ? K_MINT : (g_state == ST_CONNECTING ? K_AMBER : K_MUTED);
+    g_heroColor = LerpC(g_heroColor, hc, std::min(1.f, dt * 8.f));
+
+    ScreenUi su; ComputeUi(su);
+    float ms = MaxScroll(su);
+    g_scroll = std::max(0.f, std::min(ms, g_scroll));
 
     if (!g_acc.user.empty()) {
         Approach(g_trafficShown, (float)((double)g_acc.traffic / (double)GB), 6.f, dt);
@@ -1593,913 +1691,460 @@ static void DrawWinButton(Graphics& g, RECT r, float hv, bool close) {
 
     GraphicsPath p;
     RoundRectPath(p, x, y, w, h, 9.f);
-    Color bgc = close ? Color((BYTE)(235 * hv), 215, 45, 110)
-        : Color((BYTE)(45 * hv), 255, 255, 255);
+    Color bgc = close ? Color((BYTE)(180 * hv), 229, 86, 109)
+        : Color((BYTE)(30 * hv), 255, 255, 255);
     SolidBrush b(bgc);
     g.FillPath(&b, &p);
 
-    Color ic = LerpC(Color(255, 190, 160, 235), Color(255, 255, 255, 255), hv);
-    Pen pen(ic, 1.9f);
+    Color ic = LerpC(K_MUTED, K_INK, hv);
+    if (close) ic = LerpC(K_MUTED, Color(255, 255, 255, 255), hv);
+    Pen pen(ic, 1.8f);
     pen.SetStartCap(LineCapRound);
     pen.SetEndCap(LineCapRound);
     float cx = x + w / 2.f, cy = y + h / 2.f;
     if (close) {
-        float s = 5.f + hv * 0.8f;
+        float s = 4.8f;
         g.DrawLine(&pen, cx - s, cy - s, cx + s, cy + s);
         g.DrawLine(&pen, cx + s, cy - s, cx - s, cy + s);
     }
     else {
-        g.DrawLine(&pen, cx - 6.f, cy + 2.f, cx + 6.f, cy + 2.f);
+        g.DrawLine(&pen, cx - 5.f, cy + 2.f, cx + 5.f, cy + 2.f);
     }
 }
 
 static void PaintBackground(Graphics& g) {
-    LinearGradientBrush bg(RectF(0.f, 0.f, (REAL)W, (REAL)H), Color(255, 8, 8, 10), Color(255, 3, 3, 4), LinearGradientModeVertical);
+    SolidBrush bg(K_BG);
     g.FillRectangle(&bg, 0, 0, W, H);
 
     if (g_snowEnabled) {
         for (auto& p : g_particles) {
-            BYTE pa = (BYTE)(255.f * p.alpha);
-            SolidBrush pb(Color(pa, 210, 210, 220));
-            g.FillEllipse(&pb, p.x - p.r, p.y - p.r, p.r * 2.f, p.r * 2.f);
+            SolidBrush pb(Color(46, 238, 240, 246));
+            float r = p.r * 0.6f;
+            g.FillEllipse(&pb, p.x - r, p.y - r, r * 2.f, r * 2.f);
         }
     }
 }
 
 static void PaintTitleBar(Graphics& g) {
-    Pen sep(Color(255, 28, 20, 44), 1.f);
+    SolidBrush tb(K_BG);
+    g.FillRectangle(&tb, 0, 0, W, TITLE_H);
+    Pen sep(Color(255, 32, 40, 62), 1.f);
     g.DrawLine(&sep, 18, TITLE_H - 1, W - 18, TITLE_H - 1);
 
     DrawLogo(g, 14.f, 11.f, 22.f);
-    Txt(g, L"GLOAM VPN", g_fBar, RectF(46, 0, 200, (REAL)TITLE_H), Color(255, 210, 210, 220), StringAlignmentNear);
-
-    if (g_screen == SCR_MAIN) {
-        RECT cr2 = ChipRect();
-        float cx = (float)cr2.left, cy = (float)cr2.top;
-        float cw = (float)(cr2.right - cr2.left), ch = (float)(cr2.bottom - cr2.top);
-        float hv = std::max(g_hv[H_CHIP], g_menuAnim);
-        bool prem = IsPremium();
-
-        GraphicsPath chp;
-        RoundRectPath(chp, cx, cy, cw, ch, ch / 2.f);
-        SolidBrush chb(Color((BYTE)(26.f + 34.f * hv), 190, 140, 255));
-        g.FillPath(&chb, &chp);
-        Pen chpn(prem ? Color((BYTE)(110.f + 80.f * hv), 225, 165, 255) : Color((BYTE)(70.f + 90.f * hv), 150, 90, 235), 1.f);
-        g.DrawPath(&chpn, &chp);
-
-        float ar2 = 10.f, ax = cx + 5.f + ar2, ay = cy + ch / 2.f;
-        if (g_avatarBitmap) {
-            DrawAvatar(g, ax, ay, ar2);
-        }
-        else {
-            GraphicsPath adisc;
-            adisc.AddEllipse(ax - ar2, ay - ar2, ar2 * 2.f, ar2 * 2.f);
-            LinearGradientBrush ab(RectF(ax - ar2, ay - ar2, ar2 * 2.f, ar2 * 2.f), Color(255, 190, 120, 255), Color(255, 100, 45, 205), LinearGradientModeForwardDiagonal);
-            g.FillPath(&ab, &adisc);
-            WCHAR ini[2] = { g_acc.user.empty() ? L'?' : (WCHAR)towupper(g_acc.user[0]), 0 };
-            Txt(g, ini, g_fSmall, RectF(ax - ar2, ay - ar2, ar2 * 2.f, ar2 * 2.f), Color(255, 255, 255, 255));
-        }
-
-        float tw = cw - (ar2 * 2.f + 5.f + 8.f + 28.f) - (prem ? 18.f : 0.f);
-        TxtEll(g, g_acc.user.c_str(), g_fSmall, RectF(ax + ar2 + 8.f, cy, tw, ch), Color(255, 232, 218, 255));
-
-        if (prem) {
-            GraphicsState s = g.Save();
-            g.TranslateTransform(cx + cw - 38.f, cy + ch / 2.f);
-            g.ScaleTransform(0.6f, 0.6f);
-            IconCrown(g, 0.f, 0.f, Color(255, 235, 190, 255));
-            g.Restore(s);
-        }
-
-        float ma = g_menuAnim;
-        Pen chv(LerpC(Color(255, 170, 140, 225), Color(255, 255, 255, 255), hv), 1.8f);
-        chv.SetStartCap(LineCapRound);
-        chv.SetEndCap(LineCapRound);
-        chv.SetLineJoin(LineJoinRound);
-        float ccx = cx + cw - 16.f, ccy = cy + ch / 2.f;
-        float sideY = ccy - 2.f + 4.f * ma, apexY = ccy + 2.f - 4.f * ma;
-        PointF cv[3] = { PointF(ccx - 4.f, sideY), PointF(ccx, apexY), PointF(ccx + 4.f, sideY) };
-        g.DrawLines(&chv, cv, 3);
-    }
+    Txt(g, L"Gloam VPN", GetFont(14.f, true), RectF(44.f, 0.f, 240.f, (REAL)TITLE_H), K_INK, StringAlignmentNear);
 
     DrawWinButton(g, MinRect(), g_hv[H_MIN], false);
     DrawWinButton(g, CloseRect(), g_hv[H_CLOSE], true);
 }
 
-static void PaintAuth(Graphics& g) {
-    const float t = g_time;
-    bool isReg = (g_screen == SCR_REGISTER);
+static void BtnDraw(Graphics& g, Hit id, const RectF& r, const std::wstring& label, bool primary = true,
+    Color c1 = K_VIOLET, Color c2 = K_BLUE) {
+    float k = 1.f - 0.04f * g_pressAnim[id];
+    float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
+    GraphicsState gs = g.Save();
+    g.TranslateTransform(cx, cy);
+    g.ScaleTransform(k, k);
+    g.TranslateTransform(-cx, -cy);
 
-    {
-        Reveal rv(g, 0, RectF(W / 2.f - 60.f, 40.f, 120.f, 110.f));
-        float ls = 72.f, lx = (W - ls) / 2.f, ly = 62.f;
-        for (int i = 3; i >= 1; i--) {
-            GraphicsPath gp;
-            RoundRectPath(gp, lx - i * 5.f, ly - i * 5.f, ls + i * 10.f, ls + i * 10.f, ls * 0.3f + i * 5.f);
-            SolidBrush gb(Color((BYTE)(16.f + 5.f * (3 - i) + 6.f * sinf(t * 1.6f)), 160, 90, 255));
-            g.FillPath(&gb, &gp);
-        }
-        float bob = sinf(t * 1.3f) * 2.f;
-        DrawLogo(g, lx, ly + bob, ls);
+    float sx = r.X, sy = r.Y, sw = r.Width, sh = r.Height;
+    GraphicsPath p;
+    RoundRectPath(p, sx, sy, sw, sh, 20.f);
+
+    if (primary) Glow(g, sx, sy + 3.f, sw, sh, 20.f, WithA(c1, 0.75f), 0.55f, 3);
+
+    if (primary) {
+        LinearGradientBrush b(RectF(sx, sy, sw, sh), c1, c2, LinearGradientModeHorizontal);
+        g.FillPath(&b, &p);
+    } else {
+        SolidBrush b(LerpC(K_CARD, Color(255, 34, 42, 66), g_hv[id] * 0.6f));
+        g.FillPath(&b, &p);
     }
 
-    {
-        Reveal rv(g, 1, RectF(0.f, 150.f, (REAL)W, 70.f));
-        Txt(g, isReg ? L"СОЗДАТЬ АККАУНТ" : L"ВХОД В АККАУНТ", g_fBrand, RectF(0, 150, (REAL)W, 40), Color(255, 255, 255, 255));
-        Txt(g, isReg ? L"Логин от 3 символов, пароль от 6" : L"Войдите, чтобы подключиться", g_fInput,
-            RectF(0, 190, (REAL)W, 24), Color(255, 130, 108, 175));
+    Pen pen(Color((BYTE)((primary ? 0.25f : 0.08f) * 255.f), 255, 255, 255), 1.f);
+    g.DrawPath(&pen, &p);
+
+    Txt(g, label.c_str(), GetFont(17.f, true), RectF(sx, sy, sw, sh), Color(255, 255, 255, 255));
+    g.Restore(gs);
+}
+
+static void PanelBg(Graphics& g, const RectF& r, float hv = 0.f) {
+    GraphicsPath p;
+    RoundRectPath(p, r.X, r.Y, r.Width, r.Height, 20.f);
+    SolidBrush b(LerpC(K_CARD, Color(255, 33, 41, 64), hv * 0.5f));
+    g.FillPath(&b, &p);
+}
+
+static void LineDraw(Graphics& g, const std::wstring& title, const std::wstring& sub, const std::wstring& end,
+    RectF r, Hit id) {
+    float hv = id != H_NONE ? g_hv[id] : 0.f;
+    PanelBg(g, r, hv);
+    bool sym = (end == L"●" || end == L"○");
+    float ew = sym ? 30.f : 26.f;
+    float tx = r.X + 18.f, tw = r.Width - 36.f - ew;
+    TxtEll(g, title.c_str(), GetFont(16.f, true), RectF(tx, r.Y + 18.f, tw, LineH(16.f)), K_INK);
+    TxtEll(g, sub.c_str(), GetFont(13.f, false), RectF(tx, r.Y + 18.f + LineH(16.f), tw, LineH(13.f)), K_MUTED);
+    Txt(g, end.c_str(), GetFont(22.f, false, sym), RectF(r.X + r.Width - 18.f - ew, r.Y, ew, r.Height),
+        LerpC(K_MUTED, K_INK, hv), StringAlignmentFar);
+}
+
+static void FieldDraw(Graphics& g, RectF r, const std::wstring& val, const std::wstring& shown,
+    const std::wstring& hint, bool focused, int cursorRawLen = -1) {
+    GraphicsPath p;
+    RoundRectPath(p, r.X, r.Y, r.Width, r.Height, 16.f);
+    SolidBrush b(LerpC(K_CARD, Color(255, 31, 38, 60), focused ? 0.6f : 0.f));
+    g.FillPath(&b, &p);
+    if (focused) {
+        Pen fp(Color(110, 94, 230, 181), 1.f);
+        g.DrawPath(&fp, &p);
     }
 
-    float shakeX = sinf(g_shake * 28.f) * 8.f * g_shake;
+    Font* f = GetFont(16.f, false);
+    float tx = r.X + 18.f, maxW = r.Width - 36.f;
+    if (val.empty()) {
+        TxtEll(g, hint.c_str(), f, RectF(tx, r.Y, maxW, r.Height), K_MUTED);
+    } else {
+        TxtEll(g, shown.c_str(), f, RectF(tx, r.Y, maxW, r.Height), K_INK);
+    }
 
-    auto field = [&](int idx, float y, float f, bool isUser, const std::wstring& val, const WCHAR* placeholder, bool secret) {
-        Reveal rv(g, idx, RectF(100.f, y - 4.f, 320.f, 58.f));
-        GraphicsState gs = g.Save();
-        g.TranslateTransform(shakeX, 0.f);
-
-        GraphicsPath fp2;
-        RoundRectPath(fp2, 110.f, y, 300.f, 50.f, 12.f);
-        if (f > 0.02f) {
-            for (int i = 2; i >= 1; i--) {
-                Pen gp2(Color((BYTE)(f * 26 / i), 160, 90, 255), 2.f + i * 3.f);
-                g.DrawPath(&gp2, &fp2);
+    if (focused && fmodf(g_time, 1.0f) < 0.55f) {
+        float w = 0.f;
+        if (!shown.empty()) {
+            if (cursorRawLen >= 0) {
+                int n = std::min((int)val.size(), cursorRawLen);
+                int tp = n <= 0 ? 0 : n + (n - 1) / 5;
+                std::wstring sub = shown.substr(0, std::min((int)shown.size(), tp));
+                w = TextW(g, sub, f);
+            } else {
+                w = TextW(g, shown, f);
             }
         }
-        SolidBrush fb(LerpC(Color(255, 17, 12, 30), Color(255, 24, 16, 44), f));
-        g.FillPath(&fb, &fp2);
-        bool err = !g_loginError.empty() && g_shake > 0.01f;
-        Color bc = err ? Color(255, 235, 80, 120) : LerpC(Color(255, 56, 42, 92), Color(255, 150, 80, 235), f);
-        Pen fbd(bc, 1.f + 0.6f * f);
-        g.DrawPath(&fbd, &fp2);
-
-        Color icc = LerpC(Color(255, 110, 88, 160), Color(255, 190, 130, 255), f);
-        if (isUser) IconUser(g, 134.f, y + 25.f, icc);
-        else IconLock(g, 134.f, y + 25.f, icc);
-
-        std::wstring shown = secret ? std::wstring(val.length(), L'\x2022') : val;
-        if (val.empty())
-            Txt(g, placeholder, g_fInput, RectF(160.f + 4.f * f, y, 240.f, 50.f), Color(255, 100, 80, 140), StringAlignmentNear);
-        else
-            Txt(g, shown.c_str(), g_fInput, RectF(160.f, y, 240.f, 50.f), Color(255, 255, 255, 255), StringAlignmentNear);
-
-        if (f > 0.5f && fmodf(t, 1.0f) < 0.55f) {
-            float cxp = 160.f + 3.f + TextW(g, shown, g_fInput);
-            Pen cp2(Color(255, 220, 180, 255), 1.5f);
-            g.DrawLine(&cp2, cxp, y + 15.f, cxp, y + 35.f);
-        }
-        g.Restore(gs);
-    };
-    field(2, 230.f, g_focus[0], true, g_inputUser, L"Логин", false);
-    field(3, 300.f, g_focus[1], false, g_inputPass, L"Пароль", true);
-
-    {
-        Reveal rv(g, 4, RectF(100.f, 352.f, 320.f, 86.f));
-        if (!g_loginError.empty())
-            Txt(g, g_loginError.c_str(), g_fSmall, RectF(0, 356, (REAL)W, 20), Color(255, 255, 110, 130));
-
-        RECT lbr = LoginBtnRect();
-        float lhv = g_hv[H_LOGIN];
-        bool ready = !g_inputUser.empty() && !g_inputPass.empty();
-        float pr = (g_down == H_LOGIN && g_hit == H_LOGIN) ? 1.f : 0.f;
-        float lbx = (float)lbr.left + pr * 2.f, lby = (float)lbr.top + pr * 1.5f;
-        float lbw = (float)(lbr.right - lbr.left) - pr * 4.f, lbh = (float)(lbr.bottom - lbr.top) - pr * 3.f;
-        GraphicsPath lbp;
-        RoundRectPath(lbp, lbx, lby, lbw, lbh, 14.f);
-        if (ready) {
-            Glow(g, lbx, lby, lbw, lbh, 14.f, Color(255, 190, 100, 255), lhv);
-            Color l1 = LerpC(Color(255, 118, 52, 214), Color(255, 150, 82, 244), lhv);
-            Color l2 = LerpC(Color(255, 172, 80, 248), Color(255, 214, 118, 255), lhv);
-            LinearGradientBrush lbb(RectF(lbx, lby, lbw, lbh), l1, l2, LinearGradientModeForwardDiagonal);
-            g.FillPath(&lbb, &lbp);
-            g.SetClip(&lbp);
-            float sp = fmodf(t * 0.35f, 1.8f) - 0.4f;
-            float sx = lbx + sp * lbw;
-            LinearGradientBrush s1(PointF(sx, 0), PointF(sx + 40.f, 0), Color(0, 255, 255, 255), Color(45, 255, 255, 255));
-            LinearGradientBrush s2(PointF(sx + 40.f, 0), PointF(sx + 80.f, 0), Color(45, 255, 255, 255), Color(0, 255, 255, 255));
-            g.FillRectangle(&s1, sx, lby, 40.f, lbh);
-            g.FillRectangle(&s2, sx + 40.f, lby, 40.f, lbh);
-            g.ResetClip();
-            Pen led(Color(70, 255, 255, 255), 1.f);
-            g.DrawPath(&led, &lbp);
-        }
-        else {
-            SolidBrush lbc(Color(255, 34, 26, 54));
-            g.FillPath(&lbc, &lbp);
-        }
-        Txt(g, isReg ? L"ЗАРЕГИСТРИРОВАТЬСЯ" : L"ВОЙТИ", g_fBtn, RectF(lbx, lby, lbw, lbh),
-            ready ? Color(255, 255, 255, 255) : Color(255, 105, 88, 140));
-    }
-
-    {
-        Reveal rv(g, 5, RectF(100.f, 456.f, 320.f, 40.f));
-        RECT rbr = RegBtnRect();
-        Txt(g, isReg ? L"Уже есть аккаунт? Войти" : L"Нет аккаунта? Создать", g_fInput,
-            RectF((REAL)rbr.left, (REAL)rbr.top, (REAL)(rbr.right - rbr.left), 30),
-            LerpC(Color(255, 160, 130, 215), Color(255, 255, 255, 255), g_hv[H_SWITCH]));
+        float cx = std::min(r.X + r.Width - 20.f, tx + w + 1.f);
+        Pen cp(K_MINT, 2.f);
+        cp.SetStartCap(LineCapRound);
+        cp.SetEndCap(LineCapRound);
+        g.DrawLine(&cp, cx, r.Y + 15.f, cx, r.Y + r.Height - 15.f);
     }
 }
 
-static void FmtSpeed(float bps, WCHAR* out, size_t n) {
-    if (bps >= 1048576.f) swprintf_s(out, n, L"%.1f МБ/с", bps / 1048576.f);
-    else swprintf_s(out, n, L"%.0f КБ/с", bps / 1024.f);
+static void HeaderDraw(Graphics& g, const std::wstring& title, const RectF& backRect) {
+    float cx = backRect.X + backRect.Width * 0.5f, cy = backRect.Y + backRect.Height * 0.5f;
+    SolidBrush b(LerpC(K_CARD, Color(255, 34, 42, 66), g_hv[H_BACK] * 0.6f));
+    g.FillEllipse(&b, cx - 24.f, cy - 24.f, 48.f, 48.f);
+    Txt(g, L"‹", GetFont(26.f), RectF(backRect.X, backRect.Y - 1.f, backRect.Width, backRect.Height), K_INK);
+
+    RectF tr(backRect.X + backRect.Width + 14.f, backRect.Y, (float)W - backRect.X - backRect.Width - 34.f, backRect.Height);
+    TxtEll(g, title.c_str(), GetFont(22.f, true), tr, K_INK);
 }
 
-static void PaintMain(Graphics& g) {
-    const float t = g_time, conn = g_conn;
-    const ULONGLONG now = GetTickCount64();
-    const bool prem = IsPremium();
-    const Color silver(255, 210, 210, 220);
-    const Color dim(255, 130, 130, 145);
-    float acx = W / 2.f, acy = 100.f, ar = 38.f;
+static void SubCardDraw(Graphics& g, const RectF& r, bool clickable, Hit id) {
+    bool active = IsPremium();
+    float rowH = SubRowH(active, clickable);
 
-    {
-        Reveal rv(g, 0, RectF(100.f, 52.f, 320.f, 134.f));
-        if (g_avatarBitmap) {
-            DrawAvatar(g, acx, acy, ar);
-        }
-        else {
-            GraphicsPath disc;
-            disc.AddEllipse(acx - ar, acy - ar, ar * 2.f, ar * 2.f);
-            LinearGradientBrush db(RectF(acx - ar, acy - ar, ar * 2.f, ar * 2.f), Color(255, 28, 28, 32), Color(255, 10, 10, 13), LinearGradientModeVertical);
-            g.FillPath(&db, &disc);
-            g.SetClip(&disc);
-            SolidBrush sil(Color(255, 150, 150, 165));
-            g.FillEllipse(&sil, acx - 13.f, acy - 22.f, 26.f, 26.f);
-            g.FillEllipse(&sil, acx - 28.f, acy + 8.f, 56.f, 46.f);
-            g.ResetClip();
-        }
-        Pen ring(silver, 2.2f);
-        g.DrawEllipse(&ring, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f);
-        if (g_state != ST_OFF) {
-            Pen arc(Color(255, 190, 190, 200), 2.f);
-            arc.SetStartCap(LineCapRound);
-            arc.SetEndCap(LineCapRound);
-            g.DrawArc(&arc, acx - ar - 4.f, acy - ar - 4.f, (ar + 4.f) * 2.f, (ar + 4.f) * 2.f, fmodf(t * 18.f, 360.f), 52.f);
-        }
+    GraphicsPath p;
+    RoundRectPath(p, r.X, r.Y, r.Width, r.Height, 24.f);
+    Color c1 = active ? K_SUB_A1 : K_SUB_I1;
+    Color c2 = active ? K_SUB_A2 : K_SUB_I2;
+    LinearGradientBrush bg(RectF(r.X, r.Y, r.Width, r.Height), c1, c2, LinearGradientModeForwardDiagonal);
+    g.FillPath(&bg, &p);
+    Pen border(Color(41, 255, 255, 255), 1.f);
+    g.DrawPath(&border, &p);
 
-        RECT ear = EditAvatarRect();
-        float eacx = (float)(ear.left + ear.right) / 2.f, eacy = (float)(ear.top + ear.bottom) / 2.f;
-        float eh = g_hv[H_EDIT_AVATAR];
-        SolidBrush eb(Color(255, (BYTE)(120.f + 60.f * eh), 120.f, 135.f));
-        float er = (float)(ear.right - ear.left) / 2.f + eh * 1.5f;
-        g.FillEllipse(&eb, eacx - er, eacy - er, er * 2.f, er * 2.f);
-        Pen ep(Color(255, 255, 255, 255), 2.f);
-        g.DrawRectangle(&ep, eacx - 5.f, eacy - 4.f, 10.f, 8.f);
-        g.DrawRectangle(&ep, eacx - 2.f, eacy - 7.f, 4.f, 3.f);
+    float x = r.X + 20.f, y = r.Y + 20.f, w = r.Width - 40.f;
+    float boxY = y + (rowH - 44.f) * 0.5f;
 
-        RECT sr2 = SettingsRect();
-        float sx = (float)sr2.left, sy = (float)sr2.top;
-        float sw = (float)(sr2.right - sr2.left), sh = (float)(sr2.bottom - sr2.top);
-        float shv = g_hv[H_SETTINGS];
-        GraphicsPath sgp;
-        RoundRectPath(sgp, sx, sy, sw, sh, 12.f);
-        SolidBrush sbg(Color(255, (BYTE)(30.f + 30.f * shv), 30.f, 36.f));
-        g.FillPath(&sbg, &sgp);
-        Pen spt(Color(255, (BYTE)(150.f + 70.f * shv), 210.f, 220.f), 1.2f);
-        g.DrawPath(&spt, &sgp);
-        float gx = sx + 22.f, gy = sy + sh / 2.f;
-        Pen sl(Color(255, 210, 210, 220), 1.5f);
-        for (int i = -1; i <= 1; i++) {
-            float ly = gy + i * 5.f;
-            g.DrawLine(&sl, gx - 8.f, ly, gx + 8.f, ly);
-            SolidBrush db(Color(255, 210, 210, 220));
-            g.FillEllipse(&db, gx + i * 5.f - 2.f, ly - 2.f, 4.f, 4.f);
-        }
-        Txt(g, L"Настройки", g_fSmall, RectF(sx + 38.f, sy, sw - 42.f, sh), Color(255, 210, 210, 220), StringAlignmentNear);
+    GraphicsPath cbp;
+    RoundRectPath(cbp, x, boxY, 44.f, 44.f, 14.f);
+    SolidBrush cbb(Color(36, 255, 255, 255));
+    g.FillPath(&cbb, &cbp);
+    Txt(g, L"♛", GetFont(24.f, false, true), RectF(x, boxY, 44.f, 44.f), K_CROWN);
+
+    float tx = x + 58.f;
+    std::wstring rightTxt;
+    float rightW = 0.f;
+    Font* rightFont = nullptr;
+    if (active) {
+        rightTxt = std::to_wstring(DaysLeftSub()) + L" дн.";
+        rightFont = GetFont(24.f, true);
+        rightW = TextW(g, rightTxt, rightFont);
+    } else if (clickable) {
+        rightTxt = L"›";
+        rightFont = GetFont(28.f, false);
+        rightW = TextW(g, rightTxt, rightFont);
     }
 
-    bool showErr = g_errMsg && now < g_errUntil;
-    bool noReply = g_state == ST_ON && g_failStreak >= 3;
-    const WCHAR* st = showErr ? g_errMsg
-        : (g_state == ST_ON ? (noReply ? L"НЕТ ОТВЕТА" : L"ЗАЩИЩЕНО")
-            : (g_state == ST_CONNECTING ? L"ПОДКЛЮЧЕНИЕ" : (prem ? L"НЕ ПОДКЛЮЧЕНО" : L"НУЖНА ПОДПИСКА")));
-    Color tc = showErr ? Color(255, 204, 122, 128)
-        : (g_state == ST_ON ? (noReply ? Color(255, 240, 200, 90) : silver)
-            : (prem || g_state == ST_CONNECTING ? Color(255, 170, 170, 190) : Color(255, 200, 170, 140)));
-    {
-        Reveal rv(g, 1, RectF(120.f, 184.f, 280.f, 38.f));
-        RectF sbnd;
-        g.MeasureString(st, -1, g_fStatus, PointF(0.f, 0.f), &sbnd);
-        float pw2 = sbnd.Width + 46.f, ph2 = 30.f;
-        float px2 = (W - pw2) / 2.f, py2 = 188.f;
-        GraphicsPath stp;
-        RoundRectPath(stp, px2, py2, pw2, ph2, ph2 / 2.f);
-        SolidBrush stb(Color(34, tc.GetR(), tc.GetG(), tc.GetB()));
-        g.FillPath(&stb, &stp);
-        Pen stpn(Color(90, tc.GetR(), tc.GetG(), tc.GetB()), 1.f);
-        g.DrawPath(&stpn, &stp);
-        float dotA = g_state == ST_CONNECTING ? (0.5f + 0.5f * sinf(t * 8.f)) : (g_state == ST_ON ? 0.75f + 0.25f * sinf(t * 2.5f) : 1.f);
-        SolidBrush dotb2(Color((BYTE)(255.f * dotA), tc.GetR(), tc.GetG(), tc.GetB()));
-        g.FillEllipse(&dotb2, px2 + 14.f, py2 + ph2 / 2.f - 3.5f, 7.f, 7.f);
-        Txt(g, st, g_fStatus, RectF(px2 + 22.f, py2, pw2 - 22.f, ph2), tc);
+    float colW = w - 58.f - (rightW > 0.f ? rightW + 12.f : 0.f);
+    std::wstring title = active ? L"Premium" : L"Подписка не активна";
+    std::wstring sub = active ? (L"до " + FmtDate(g_acc.subExpire)) : (L"Оформите от " + std::to_wstring(PLANS[0].price) + L" ₽");
+    Color subC(179, 255, 255, 255);
+    float colH = LineH(19.f) + LineH(13.f);
+    float colY = y + (rowH - colH) * 0.5f;
+
+    TxtEll(g, title.c_str(), GetFont(19.f, true), RectF(tx, colY, colW, LineH(19.f)), K_INK);
+    TxtEll(g, sub.c_str(), GetFont(13.f, false), RectF(tx, colY + LineH(19.f), colW, LineH(13.f)), subC);
+
+    if (rightW > 0.f) {
+        Txt(g, rightTxt.c_str(), rightFont, RectF(x + w - rightW - 4.f, y, rightW + 4.f, rowH),
+            K_INK, StringAlignmentFar);
     }
 
-    {
-        Reveal rv(g, 2, RectF(70.f, 246.f, 380.f, 108.f));
-        RECT br = BtnRect();
-        float bcx = (float)(br.left + br.right) / 2.f, bcy = (float)(br.top + br.bottom) / 2.f;
-        float hover = g_hv[H_CONNECT];
-        float scale = 1.f + hover * 0.03f - g_press * 0.05f;
-        float bw = 300.f * scale, bh = 76.f * scale;
-        float bx = bcx - bw / 2.f + g_press * 2.f, by = bcy - bh / 2.f + g_press * 1.f;
-        GraphicsPath bp;
-        RoundRectPath(bp, bx, by, bw, bh, bh / 2.f);
-        LinearGradientBrush body(RectF(bx, by, bw, bh), Color(255, 17, 17, 20), Color(255, 30, 30, 36), LinearGradientModeForwardDiagonal);
-        g.FillPath(&body, &bp);
-        Pen edge(Color(255, (BYTE)(150.f + 70.f * hover), 210.f, 220.f), 1.2f);
-        g.DrawPath(&edge, &bp);
+    if (active) {
+        float barY = y + rowH + 18.f;
+        GraphicsPath track;
+        RoundRectPath(track, x, barY, w, 6.f, 3.f);
+        SolidBrush tb(Color(46, 255, 255, 255));
+        g.FillPath(&tb, &track);
 
-        const WCHAR* base = !prem && g_state == ST_OFF ? L"ОФОРМИТЬ ПОДПИСКУ"
-            : (g_state == ST_ON ? L"ОТКЛЮЧИТЬ" : (g_state == ST_CONNECTING ? L"ПОДКЛЮЧЕНИЕ" : L"ПОДКЛЮЧИТЬ"));
-        RectF bound;
-        g.MeasureString(base, -1, g_fBtn, PointF(0, 0), &bound);
-        float total = 22.f + 12.f + bound.Width;
-        float icx = bcx - total / 2.f + 11.f;
-        float tx = icx + 11.f + 12.f;
-        Pen ip(Color(255, 255, 255, 255), 2.4f);
-        ip.SetStartCap(LineCapRound);
-        ip.SetEndCap(LineCapRound);
-        if (g_state == ST_CONNECTING) {
-            g.DrawArc(&ip, icx - 9.f, bcy - 9.f, 18.f, 18.f, fmodf(t * 150.f, 360.f), 300.f);
-        }
-        else if (!prem && g_state == ST_OFF) {
-            GraphicsState gs0 = g.Save();
-            g.TranslateTransform(icx, bcy);
-            g.ScaleTransform(1.25f, 1.25f);
-            IconCrown(g, 0.f, 0.f, Color(255, 255, 255, 255));
-            g.Restore(gs0);
-        }
-        else {
-            g.DrawArc(&ip, icx - 9.f, bcy - 9.f, 18.f, 18.f, 300.f, 300.f);
-            g.DrawLine(&ip, icx, bcy - 11.f, icx, bcy - 1.f);
-        }
-        WCHAR label[40];
-        if (g_state == ST_CONNECTING) {
-            int dots = ((int)(t * 2.f)) % 4;
-            swprintf_s(label, L"%s%s", base, dots == 0 ? L"" : (dots == 1 ? L"." : (dots == 2 ? L".." : L"...")));
-        }
-        else {
-            swprintf_s(label, L"%s", base);
-        }
-        Txt(g, label, g_fBtn, RectF(tx - 3.f, by, bound.Width + 40.f, bh), Color(255, 255, 255, 255), StringAlignmentNear);
-    }
-
-    {
-        Reveal rv(g, 3, RectF(100.f, 352.f, 320.f, 60.f));
-        WCHAR buf[32];
-        if (g_state == ST_ON) {
-            int ss = (int)((now - g_connectedAt) / 1000);
-            swprintf_s(buf, L"%02d:%02d:%02d", ss / 3600, (ss / 60) % 60, ss % 60);
-        }
-        else {
-            swprintf_s(buf, L"--:--:--");
-        }
-        Txt(g, buf, g_fTimer, RectF(0, 352, (REAL)W, 34), silver);
-        Txt(g, L"ВРЕМЯ СЕССИИ", g_fSmall, RectF(0, 390, (REAL)W, 18), dim);
-    }
-
-    {
-        Reveal rv(g, 4, RectF(36.f, 416.f, 448.f, 22.f));
-        WCHAR pbuf[48];
-        if (g_state == ST_ON && g_ping > 0) {
-            swprintf_s(pbuf, L"ПИНГ  %d мс", g_ping);
-            Txt(g, pbuf, g_fSmall, RectF(0.f, 416.f, (REAL)W, 22.f),
-                LerpC(Color(255, 150, 150, 165), silver, g_pingFade));
-        }
-        else {
-            Txt(g, L"ПИНГ  —", g_fSmall, RectF(0.f, 416.f, (REAL)W, 22.f), Color(255, 110, 90, 150));
-        }
-    }
-
-    {
-        Reveal rv(g, 5, RectF(36.f, 440.f, 448.f, 148.f));
-        float cx0 = 40.f, cy0 = 440.f, cw = (float)W - 80.f, ch = 140.f;
-        Card(g, cx0, cy0, cw, ch, 18.f, Color(255, 20, 20, 28), Color(255, 9, 9, 13), Color(255, 60, 60, 72));
-        Txt(g, L"ГРАФИК ПИНГА", g_fSmall, RectF(cx0 + 20.f, cy0 + 10.f, 200.f, 24.f), dim, StringAlignmentNear);
-
-        float gl = cx0 + 20.f, gr = cx0 + cw - 20.f, gt = cy0 + 46.f, gb = cy0 + ch - 18.f;
-        Pen grid(Color(255, 24, 24, 34), 1.f);
-        for (int i = 0; i < 3; i++) {
-            float y = gt + (gb - gt) * i / 2.f;
-            g.DrawLine(&grid, gl, y, gr, y);
-        }
-
-        int n = (int)g_pings.size();
-        if (g_state == ST_ON && n >= 2) {
-            float step = (gr - gl) / 39.f;
-            std::vector<PointF> pts(n);
-            for (int i = 0; i < n; i++)
-                pts[i] = PointF(gr - (n - 1 - i) * step, gb - Clamp01(g_pings[i] / 220.f) * (gb - gt));
-            GraphicsPath fp;
-            fp.AddCurve(pts.data(), n, 0.4f);
-            fp.AddLine(pts[n - 1].X, gb, pts[0].X, gb);
-            fp.CloseFigure();
-            LinearGradientBrush fb(PointF(0, gt), PointF(0, gb), Color(70, 190, 190, 200), Color(0, 190, 190, 200));
-            g.FillPath(&fb, &fp);
-            Pen lp(Color(255, 210, 210, 220), 2.2f);
-            lp.SetLineJoin(LineJoinRound);
-            g.DrawCurve(&lp, pts.data(), n, 0.4f);
-            PointF last = pts[n - 1];
-            SolidBrush dot(Color(255, 255, 255, 255));
-            g.FillEllipse(&dot, last.X - 3.f, last.Y - 3.f, 6.f, 6.f);
-        }
-    }
-}
-
-static void IconKey(Graphics& g, float cx, float cy, Color c) {
-    Pen p(c, 1.7f);
-    p.SetStartCap(LineCapRound);
-    p.SetEndCap(LineCapRound);
-    g.DrawEllipse(&p, cx - 8.f, cy - 4.f, 8.f, 8.f);
-    g.DrawLine(&p, cx, cy, cx + 8.f, cy);
-    g.DrawLine(&p, cx + 5.f, cy, cx + 5.f, cy + 3.f);
-    g.DrawLine(&p, cx + 8.f, cy, cx + 8.f, cy + 3.f);
-}
-
-static std::wstring FormatKey(const std::wstring& k) {
-    std::wstring out;
-    for (size_t i = 0; i < k.size(); i++) {
-        if (i && i % 5 == 0) out += L'-';
-        out += k[i];
-    }
-    return out;
-}
-
-static void PaintSettings(Graphics& g) {
-    const float t = g_time;
-    const Color silver(255, 210, 210, 220);
-    {
-        Reveal rv(g, 0, RectF(16.f, 50.f, 488.f, 48.f));
-        RECT b = BackRect();
-        float bx = (float)b.left, by = (float)b.top;
-        float bw = (float)(b.right - b.left), bh = (float)(b.bottom - b.top);
-        float hv = g_hv[H_BACK];
-        GraphicsPath cp;
-        cp.AddEllipse(bx, by, bw, bh);
-        SolidBrush cb(Color(255, (BYTE)(30.f + 30.f * hv), 30.f, 36.f));
-        g.FillPath(&cb, &cp);
-        Pen cp2(silver, 1.4f);
-        g.DrawPath(&cp2, &cp);
-        Pen ap(silver, 2.6f);
-        ap.SetStartCap(LineCapRound);
-        ap.SetEndCap(LineCapRound);
-        float cx = bx + bw / 2.f - hv * 1.5f, cy = by + bh / 2.f;
-        g.DrawLine(&ap, cx + 4.f, cy - 8.f, cx - 4.f, cy);
-        g.DrawLine(&ap, cx - 4.f, cy, cx + 4.f, cy + 8.f);
-        Txt(g, L"НАСТРОЙКИ", g_fBar, RectF(76.f, 52.f, 320.f, 40.f), Color(255, 255, 255, 255), StringAlignmentNear);
-    }
-
-    {
-        Reveal rv(g, 1, RectF(40.f, 126.f, 440.f, 96.f));
-        RECT r = SnowRect();
-        float x = (float)r.left, y = (float)r.top;
-        float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
-        float hv = g_hv[H_SNOW];
-        Card(g, x, y, w, h, 20.f, Color(255, 20, 20, 28), Color(255, 9, 9, 13),
-            LerpC(Color(255, 60, 60, 72), silver, std::max(hv, g_snowEnabled ? 0.4f : 0.f)));
-        float sx = x + 42.f, sy = y + h / 2.f;
-        Pen sp(g_snowEnabled ? Color(255, 255, 255, 255) : Color(255, 130, 130, 150), 1.6f);
-        for (int i = 0; i < 6; i++) {
-            float a = i * 3.14159265f / 3.f;
-            float ca = cosf(a), sa = sinf(a);
-            g.DrawLine(&sp, sx, sy, sx + ca * 11.f, sy + sa * 11.f);
-            g.DrawLine(&sp, sx + ca * 6.f, sy + sa * 6.f,
-                sx + ca * 6.f + cosf(a + 0.85f) * 4.f, sy + sa * 6.f + sinf(a + 0.85f) * 4.f);
-            g.DrawLine(&sp, sx + ca * 6.f, sy + sa * 6.f,
-                sx + ca * 6.f + cosf(a - 0.85f) * 4.f, sy + sa * 6.f + sinf(a - 0.85f) * 4.f);
-        }
-        Txt(g, L"Снег", g_fBar, RectF(x + 72.f, y + 18.f, w - 190.f, 30.f), Color(255, 255, 255, 255), StringAlignmentNear);
-        Txt(g, g_snowEnabled ? L"Включён" : L"Выключен", g_fSmall,
-            RectF(x + 72.f, y + 54.f, w - 190.f, 24.f),
-            g_snowEnabled ? silver : Color(255, 120, 100, 150), StringAlignmentNear);
-        float tw = 54.f, th = 30.f;
-        float tx = x + w - 20.f - tw, ty = y + (h - th) / 2.f;
-        GraphicsPath tp;
-        RoundRectPath(tp, tx, ty, tw, th, th / 2.f);
-        SolidBrush tb(g_snowEnabled ? Color(255, 210, 210, 220) : Color(255, 45, 45, 52));
-        g.FillPath(&tb, &tp);
-        float kx = g_snowEnabled ? tx + tw - th / 2.f : tx + th / 2.f;
-        SolidBrush knob(Color(255, 10, 10, 14));
-        g.FillEllipse(&knob, kx - (th / 2.f - 3.f), ty + 3.f, (th - 6.f), (th - 6.f));
-    }
-
-    {
-        Reveal rv(g, 2, RectF(110.f, 408.f, 300.f, 66.f));
-        RECT r = LogoutRect();
-        float x = (float)r.left, y = (float)r.top;
-        float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
-        bool armed = GetTickCount64() < g_logoutArmedUntil;
-        float hv = g_hv[H_MENU_OUT];
-        if (armed) {
-            Txt(g, L"ТОЧНО ВЫЙТИ?", g_fSmall, RectF(x, y - 26.f, w, 22.f), Color(255, 204, 122, 128));
-            float gap = 10.f, bw = (w - gap) / 2.f;
-            float nhv = g_hv[H_LOGOUT_NO];
-            Color nb = Color(255, (BYTE)(150.f + 60.f * nhv), 206.f, 216.f);
-            GraphicsPath np;
-            RoundRectPath(np, x, y, bw, h, 26.f);
-            SolidBrush nbg(Color((BYTE)(26.f + 26.f * nhv), nb.GetR(), nb.GetG(), nb.GetB()));
-            g.FillPath(&nbg, &np);
-            Pen ne(nb, 1.4f);
-            g.DrawPath(&ne, &np);
-            Txt(g, L"Нет", g_fBar, RectF(x, y, bw, h), nb);
-            float x2 = x + bw + gap;
-            Color yb = Color(255, (BYTE)(160.f + 70.f * hv), 204.f, 128.f);
-            GraphicsPath yp;
-            RoundRectPath(yp, x2, y, bw, h, 26.f);
-            SolidBrush ybg(Color((BYTE)(46.f + 30.f * hv), yb.GetR(), yb.GetG(), yb.GetB()));
-            g.FillPath(&ybg, &yp);
-            Pen ye(yb, 1.6f);
-            g.DrawPath(&ye, &yp);
-            Txt(g, L"Выйти", g_fBar, RectF(x2, y, bw, h), yb);
-        }
-        else {
-            float pr = (g_down == H_MENU_OUT && g_hit == H_MENU_OUT) ? 1.f : 0.f;
-            GraphicsPath bp;
-            RoundRectPath(bp, x + pr * 2.f, y + pr * 1.5f, w - pr * 4.f, h - pr * 3.f, 26.f);
-            Color base = Color(255, (BYTE)(160.f + 70.f * hv), 206.f, 216.f);
-            SolidBrush bg(Color((BYTE)(26.f + 26.f * hv), base.GetR(), base.GetG(), base.GetB()));
-            g.FillPath(&bg, &bp);
-            Pen edge(base, 1.4f);
-            g.DrawPath(&edge, &bp);
-            IconLogout(g, x + 38.f + pr * 2.f, y + h / 2.f, base);
-            Txt(g, L"Выйти", g_fBar, RectF(x + 58.f, y, w - 58.f, h), base, StringAlignmentNear);
-        }
-    }
-
-}
-
-static void PaintSub(Graphics& g) {
-    const float t = g_time;
-    const bool prem = IsPremium();
-    const Color white(255, 255, 255, 255);
-
-    {
-        Reveal rv(g, 0, RectF(10.f, 48.f, 500.f, 50.f));
-        RECT br = BackRect();
-        float hv = g_hv[H_BACK];
-        float bx = (float)br.left, by = (float)br.top;
-        GraphicsPath p;
-        RoundRectPath(p, bx, by, 36.f, 36.f, 18.f);
-        SolidBrush fb(Color((BYTE)(40.f * hv), 190, 140, 255));
-        g.FillPath(&fb, &p);
-        Pen pn(LerpC(Color(255, 80, 58, 130), Color(255, 190, 130, 255), hv), 1.2f);
-        g.DrawPath(&pn, &p);
-        Pen ar(LerpC(Color(255, 170, 140, 225), white, hv), 1.9f);
-        ar.SetStartCap(LineCapRound);
-        ar.SetEndCap(LineCapRound);
-        ar.SetLineJoin(LineJoinRound);
-        float cx = bx + 18.f - hv * 1.5f, cy = by + 18.f;
-        PointF pts[3] = { PointF(cx + 3.f, cy - 6.f), PointF(cx - 3.f, cy), PointF(cx + 3.f, cy + 6.f) };
-        g.DrawLines(&ar, pts, 3);
-        Txt(g, L"ПОДПИСКА", g_fBrand, RectF(0, 50, (REAL)W, 44), white);
-    }
-
-    {
-        Reveal rv(g, 1, RectF(34.f, 98.f, 452.f, 104.f));
-        float x = 40.f, y = 100.f, w = 440.f, h = 100.f;
-        float breathe = 0.5f + 0.5f * sinf(t * 1.8f);
-        Color border = prem ? LerpC(Color(255, 120, 70, 210), Color(255, 225, 160, 255), breathe)
-            : LerpC(Color(255, 52, 38, 84), Color(255, 92, 66, 150), breathe);
-        if (prem) Glow(g, x, y, w, h, 18.f, Color(255, 220, 150, 255), 0.5f + 0.5f * breathe);
-        Card(g, x, y, w, h, 18.f,
-            prem ? Color(255, 36, 24, 66) : Color(255, 20, 14, 36),
-            prem ? Color(255, 16, 10, 32) : Color(255, 9, 7, 16),
-            border, prem ? 1.6f : 1.f);
-
-        GraphicsPath cp;
-        RoundRectPath(cp, x, y, w, h, 18.f);
-        g.SetClip(&cp);
-        float sp = fmodf(t * (prem ? 0.2f : 0.12f), 1.7f) - 0.35f;
-        float sx = x + sp * w;
-        BYTE sa = prem ? 28 : 14;
-        LinearGradientBrush s1(PointF(sx, 0), PointF(sx + 50.f, 0), Color(0, 255, 255, 255), Color(sa, 255, 255, 255));
-        LinearGradientBrush s2(PointF(sx + 50.f, 0), PointF(sx + 100.f, 0), Color(sa, 255, 255, 255), Color(0, 255, 255, 255));
-        g.FillRectangle(&s1, sx, y, 50.f, h);
-        g.FillRectangle(&s2, sx + 50.f, y, 50.f, h);
-        g.ResetClip();
-
-        float icx = x + 48.f, icy = y + h / 2.f + sinf(t * 2.f) * 1.5f, ir = 28.f;
-        if (prem) {
-            for (int i = 2; i >= 1; i--) {
-                Pen rp(Color((BYTE)((30 / i) * (0.5f + 0.5f * breathe)), 220, 150, 255), 2.f + i * 3.f);
-                g.DrawEllipse(&rp, icx - ir, icy - ir, ir * 2.f, ir * 2.f);
-            }
-        }
-        GraphicsPath disc;
-        disc.AddEllipse(icx - ir, icy - ir, ir * 2.f, ir * 2.f);
-        LinearGradientBrush ib(RectF(icx - ir, icy - ir, ir * 2.f, ir * 2.f),
-            prem ? Color(255, 190, 120, 255) : Color(255, 40, 32, 60),
-            prem ? Color(255, 100, 45, 205) : Color(255, 24, 18, 40), LinearGradientModeForwardDiagonal);
-        g.FillPath(&ib, &disc);
-        Pen irp(prem ? Color(255, 235, 190, 255) : Color(255, 70, 54, 110), 1.5f);
-        g.DrawPath(&irp, &disc);
-        {
-            GraphicsState s = g.Save();
-            g.TranslateTransform(icx, icy);
-            g.ScaleTransform(1.7f, 1.7f);
-            if (prem) IconCrown(g, 0.f, 0.f, white);
-            else IconLock(g, 0.f, 0.f, Color(255, 130, 108, 180));
-            g.Restore(s);
-        }
-
-        Txt(g, L"ТЕКУЩИЙ ПЛАН", g_fSmall, RectF(x + 92.f, y + 14.f, 200.f, 16.f), Color(255, 150, 120, 200), StringAlignmentNear);
-        Txt(g, prem ? L"PREMIUM" : L"НЕТ ПОДПИСКИ", g_fPing, RectF(x + 92.f, y + 30.f, 230.f, 34.f),
-            prem ? Color(255, 235, 190, 255) : Color(255, 200, 180, 235), StringAlignmentNear);
-
-        WCHAR line[96];
-        if (prem) swprintf_s(line, L"Активна до %s", FmtDate(g_acc.subExpire).c_str());
-        else swprintf_s(line, L"Выберите тариф или введите ключ");
-        Txt(g, line, g_fInput, RectF(x + 92.f, y + 64.f, 250.f, 24.f),
-            prem ? Color(255, 215, 200, 245) : Color(255, 130, 108, 175), StringAlignmentNear);
-
-        if (prem) {
-            WCHAR dn[16];
-            swprintf_s(dn, L"%d", DaysLeftSub());
-            Txt(g, dn, g_fBrand, RectF(x + w - 110.f, y + 16.f, 90.f, 40.f), Color(255, 235, 190, 255));
-            Txt(g, L"ДНЕЙ ОСТАЛОСЬ", g_fSmall, RectF(x + w - 130.f, y + 58.f, 130.f, 16.f), Color(255, 130, 108, 175));
-        }
-        else {
-            float px = x + w - 118.f, py = y + h / 2.f - 13.f;
-            GraphicsPath pp;
-            RoundRectPath(pp, px, py, 98.f, 26.f, 13.f);
-            SolidBrush pb(Color((BYTE)(26.f + 14.f * breathe), 255, 120, 145));
-            g.FillPath(&pb, &pp);
-            Pen ppn(Color(110, 255, 120, 145), 1.f);
-            g.DrawPath(&ppn, &pp);
-            Txt(g, L"НЕ АКТИВНА", g_fSmall, RectF(px, py, 98.f, 26.f), Color(255, 255, 140, 160));
-        }
-    }
-
-    {
-        Reveal rv(g, 2, RectF(36.f, 208.f, 448.f, 62.f));
-        float x = 40.f, y = 208.f, w = 440.f, h = 62.f;
-        float pulse = 0.5f + 0.5f * sinf(t * 2.f);
-        Card(g, x, y, w, h, 16.f, Color(255, 20, 14, 36), Color(255, 9, 7, 16),
-            LerpC(Color(255, 52, 38, 84), Color(255, 110, 76, 190), prem ? pulse : 0.f));
-
-        long long el = g_acc.periodStart ? NowUnix() - g_acc.periodStart : 0;
-        int day = prem ? (int)std::min(30LL, el / 86400 + 1) : 0;
-        int left = prem ? (int)std::max(0LL, (PERIOD_SEC - el + 86399) / 86400) : 0;
-
-        Txt(g, L"ТРАФИК \x2022 БЕЗЛИМИТ", g_fSmall, RectF(x + 20.f, y + 8.f, 200.f, 16.f), Color(255, 150, 120, 200), StringAlignmentNear);
-        WCHAR rs[48];
-        if (prem) swprintf_s(rs, L"Сброс через %d дн.", left);
-        else swprintf_s(rs, L"Доступен с подпиской");
-        Txt(g, rs, g_fSmall, RectF(x + w - 220.f, y + 8.f, 200.f, 16.f), Color(255, 130, 108, 175), StringAlignmentFar);
-
-        WCHAR gb[32];
-        swprintf_s(gb, L"%.1f ГБ", g_trafficShown);
-        Txt(g, gb, g_fPing, RectF(x + 20.f, y + 20.f, 200.f, 30.f), prem ? white : Color(255, 120, 100, 165), StringAlignmentNear);
-
-        WCHAR dd[48];
-        if (prem) swprintf_s(dd, L"День %d из 30", day);
-        else swprintf_s(dd, L"");
-        Txt(g, dd, g_fSmall, RectF(x + w - 220.f, y + 26.f, 200.f, 18.f), Color(255, 190, 170, 235), StringAlignmentFar);
-
-        float bx = x + 20.f, by = y + h - 12.f, bw = w - 40.f, bh = 6.f;
-        GraphicsPath tp;
-        RoundRectPath(tp, bx, by, bw, bh, 3.f);
-        SolidBrush tb(Color(255, 40, 30, 60));
-        g.FillPath(&tb, &tp);
-        float prog = prem ? Clamp01(g_periodBar) : 0.f;
-        if (prog > 0.01f) {
-            float fw = std::max(bh, bw * prog);
-            GraphicsPath fgp;
-            RoundRectPath(fgp, bx, by, fw, bh, 3.f);
-            LinearGradientBrush fgb(RectF(bx, by, fw, bh), Color(255, 120, 60, 230), Color(255, 215, 125, 255), LinearGradientModeHorizontal);
-            g.FillPath(&fgb, &fgp);
-            g.SetClip(&fgp);
-            float sp = fmodf(t * 0.5f, 1.6f) - 0.3f;
-            float sx = bx + sp * fw;
-            LinearGradientBrush s1(PointF(sx, 0), PointF(sx + 24.f, 0), Color(0, 255, 255, 255), Color(70, 255, 255, 255));
-            LinearGradientBrush s2(PointF(sx + 24.f, 0), PointF(sx + 48.f, 0), Color(70, 255, 255, 255), Color(0, 255, 255, 255));
-            g.FillRectangle(&s1, sx, by, 24.f, bh);
-            g.FillRectangle(&s2, sx + 24.f, by, 24.f, bh);
-            g.ResetClip();
-            SolidBrush gl(Color((BYTE)(50.f + 30.f * sinf(t * 3.f)), 215, 125, 255));
-            g.FillEllipse(&gl, bx + fw - 8.f, by - 3.f, 16.f, bh + 6.f);
-        }
-        GraphicsPath tclip;
-        RoundRectPath(tclip, bx, by, bw, bh, 3.f);
-        g.SetClip(&tclip);
-        Pen tick(Color(110, 12, 8, 24), 1.f);
-        for (int i = 1; i < 30; i++) {
-            float tx = bx + bw * i / 30.f;
-            g.DrawLine(&tick, tx, by, tx, by + bh);
-        }
-        g.ResetClip();
-    }
-
-    {
-        Reveal rv(g, 3, RectF(40.f, 278.f, 200.f, 18.f));
-        Txt(g, L"ТАРИФЫ", g_fSmall, RectF(40.f, 280.f, 200.f, 16.f), Color(255, 150, 120, 200), StringAlignmentNear);
-    }
-
-    for (int i = 0; i < 3; i++) {
-        RECT r = PlanRect(i);
-        Reveal rv(g, 3 + i, RectF((float)r.left, (float)r.top - 10.f, 138.f, 118.f));
-        float hv = g_hv[H_PLAN0 + i], sel = g_planSel[i];
-        float px = (float)r.left, py = (float)r.top - hv * 3.f - sel * 2.f, pw = 138.f, ph = 108.f;
-        const Plan& pl = PLANS[i];
-
-        Glow(g, px, py, pw, ph, 16.f, Color(255, 180, 110, 255), sel + hv * 0.3f);
-        Card(g, px, py, pw, ph, 16.f,
-            LerpC(Color(255, 20, 14, 36), Color(255, 42, 28, 76), sel),
-            LerpC(Color(255, 9, 7, 16), Color(255, 22, 14, 42), sel),
-            LerpC(Color(255, 52, 38, 84), Color(255, 195, 125, 255), std::max(sel, hv * 0.5f)),
-            1.f + sel * 0.8f);
-
-        {
-            float rx = px + 16.f, ry = py + 16.f;
-            Pen op(LerpC(Color(255, 80, 62, 125), Color(255, 195, 125, 255), sel), 1.4f);
-            g.DrawEllipse(&op, rx - 7.f, ry - 7.f, 14.f, 14.f);
-            if (sel > 0.02f) {
-                float rr = 7.f * sel;
-                SolidBrush fb(Color((BYTE)(sel * 255.f), 150, 80, 235));
-                g.FillEllipse(&fb, rx - rr, ry - rr, rr * 2.f, rr * 2.f);
-                IconCheck(g, rx, ry, Color((BYTE)(sel * 255.f), 255, 255, 255), 1.5f);
-            }
-        }
-
-        int pct = (int)std::lround(100.0 - 100.0 * pl.price / (pl.months * (double)BASE_PRICE));
-        if (pct > 0) {
-            WCHAR dsc[16];
-            swprintf_s(dsc, L"-%d%%", pct);
-            GraphicsPath cp;
-            RoundRectPath(cp, px + pw - 46.f, py + 8.f, 38.f, 16.f, 8.f);
-            SolidBrush cb(Color(40, 110, 235, 160));
-            g.FillPath(&cb, &cp);
-            Pen cpn(Color(110, 110, 235, 160), 1.f);
-            g.DrawPath(&cpn, &cp);
-            Txt(g, dsc, g_fSmall, RectF(px + pw - 46.f, py + 8.f, 38.f, 16.f), Color(255, 150, 245, 190));
-        }
-
-        WCHAR nb[16], pr[32], pm[32];
-        swprintf_s(nb, L"%d", pl.months);
-        swprintf_s(pr, L"%d \x20BD", pl.price);
-        swprintf_s(pm, L"%d \x20BD/мес", (int)std::lround((double)pl.price / pl.months));
-        const WCHAR* unit = pl.months == 1 ? L"МЕСЯЦ" : (pl.months < 5 ? L"МЕСЯЦА" : L"МЕСЯЦЕВ");
-
-        Txt(g, nb, g_fBrand, RectF(px, py + 14.f, pw, 38.f), white);
-        Txt(g, unit, g_fSmall, RectF(px, py + 50.f, pw, 16.f), Color(255, 150, 120, 200));
-        Txt(g, pr, g_fBtn, RectF(px, py + 66.f, pw, 24.f), LerpC(white, Color(255, 235, 190, 255), sel));
-        Txt(g, pm, g_fSmall, RectF(px, py + 88.f, pw, 16.f), Color(255, 130, 108, 175));
-
-        if (i == 2) {
-            float bxp = px + pw / 2.f - 36.f, byp = py - 8.f;
-            GraphicsPath bp;
-            RoundRectPath(bp, bxp, byp, 72.f, 16.f, 8.f);
-            LinearGradientBrush bb(RectF(bxp, byp, 72.f, 16.f), Color(255, 235, 190, 255), Color(255, 190, 120, 255), LinearGradientModeHorizontal);
-            g.FillPath(&bb, &bp);
-            Txt(g, L"ВЫГОДНО", g_fSmall, RectF(bxp, byp, 72.f, 16.f), Color(255, 50, 24, 90));
-        }
-    }
-
-    {
-        Reveal rv(g, 6, RectF(100.f, 424.f, 320.f, 54.f));
-        RECT r = BuyRect();
-        float hv = g_hv[H_BUY];
-        float pr = (g_down == H_BUY && g_hit == H_BUY) ? 1.f : 0.f;
-        float bx = (float)r.left + pr * 2.f, by = (float)r.top - hv * 1.5f + pr * 2.f;
-        float bw = (float)(r.right - r.left) - pr * 4.f, bh = (float)(r.bottom - r.top) - pr * 3.f;
-        GraphicsPath bp;
-        RoundRectPath(bp, bx, by, bw, bh, 14.f);
-        Glow(g, bx, by, bw, bh, 14.f, Color(255, 190, 100, 255), hv + 0.25f * (0.5f + 0.5f * sinf(t * 2.2f)));
-        Color l1 = LerpC(Color(255, 118, 52, 214), Color(255, 150, 82, 244), hv);
-        Color l2 = LerpC(Color(255, 172, 80, 248), Color(255, 214, 118, 255), hv);
-        LinearGradientBrush lbb(RectF(bx, by, bw, bh), l1, l2, LinearGradientModeForwardDiagonal);
-        g.FillPath(&lbb, &bp);
-
-        g.SetClip(&bp);
-        float sp = fmodf(t * 0.4f, 1.8f) - 0.4f;
-        float sx = bx + sp * bw;
-        LinearGradientBrush s1(PointF(sx, 0), PointF(sx + 45.f, 0), Color(0, 255, 255, 255), Color(55, 255, 255, 255));
-        LinearGradientBrush s2(PointF(sx + 45.f, 0), PointF(sx + 90.f, 0), Color(55, 255, 255, 255), Color(0, 255, 255, 255));
-        g.FillRectangle(&s1, sx, by, 45.f, bh);
-        g.FillRectangle(&s2, sx + 45.f, by, 45.f, bh);
-        g.ResetClip();
-
-        Pen led(Color(70, 255, 255, 255), 1.f);
-        g.DrawPath(&led, &bp);
-
-        WCHAR lab[64];
-        swprintf_s(lab, L"%s  \x2022  %d \x20BD", prem ? L"ПРОДЛИТЬ" : L"КУПИТЬ", (int)std::lround(g_priceShown));
-        Txt(g, lab, g_fBtn, RectF(bx, by, bw, bh), white);
-    }
-
-    {
-        Reveal rv(g, 7, RectF(34.f, 486.f, 452.f, 106.f));
-        Txt(g, L"ИЛИ ВВЕДИТЕ КЛЮЧ АКТИВАЦИИ", g_fSmall, RectF(40.f, 490.f, 440.f, 16.f), Color(255, 150, 120, 200), StringAlignmentNear);
-
-        float f = g_focus[2];
-        float shakeX = sinf(g_keyShake * 28.f) * 8.f * g_keyShake;
-        {
+        float fw = w * Clamp01(g_periodBar);
+        if (fw > 0.5f) {
             GraphicsState gs = g.Save();
-            g.TranslateTransform(shakeX, 0.f);
-            RECT kr = KeyFieldRect();
-            float kx = (float)kr.left, ky = (float)kr.top;
-            float kw = (float)(kr.right - kr.left), kh = (float)(kr.bottom - kr.top);
-            GraphicsPath fp;
-            RoundRectPath(fp, kx, ky, kw, kh, 12.f);
-            if (f > 0.02f) {
-                for (int i = 2; i >= 1; i--) {
-                    Pen gp2(Color((BYTE)(f * 26 / i), 160, 90, 255), 2.f + i * 3.f);
-                    g.DrawPath(&gp2, &fp);
-                }
-            }
-            SolidBrush fb(LerpC(Color(255, 17, 12, 30), Color(255, 24, 16, 44), f));
-            g.FillPath(&fb, &fp);
-            bool err = g_keyMsgT > 0.f && !g_keyMsgOk && g_keyShake > 0.01f;
-            Color bc = err ? Color(255, 235, 80, 120) : LerpC(Color(255, 56, 42, 92), Color(255, 150, 80, 235), f);
-            Pen fbd(bc, 1.f + 0.6f * f);
-            g.DrawPath(&fbd, &fp);
-
-            IconKey(g, kx + 26.f, ky + kh / 2.f, LerpC(Color(255, 110, 88, 160), Color(255, 190, 130, 255), f));
-
-            std::wstring shown = FormatKey(g_inputKey);
-            if (g_inputKey.empty())
-                Txt(g, L"XXXXX-XXXXX-XXXXX-XXXXX", g_fInput, RectF(kx + 48.f + 4.f * f, ky, kw - 56.f, kh), Color(255, 100, 80, 140), StringAlignmentNear);
-            else
-                Txt(g, shown.c_str(), g_fInput, RectF(kx + 48.f, ky, kw - 56.f, kh), white, StringAlignmentNear);
-            if (f > 0.5f && fmodf(t, 1.0f) < 0.55f) {
-                float cxp = kx + 48.f + 3.f + TextW(g, shown, g_fInput);
-                Pen cp2(Color(255, 220, 180, 255), 1.5f);
-                g.DrawLine(&cp2, cxp, ky + 14.f, cxp, ky + kh - 14.f);
-            }
+            g.SetClip(&track);
+            SolidBrush wb(Color(255, 255, 255, 255));
+            g.FillRectangle(&wb, x, barY, fw, 6.f);
             g.Restore(gs);
         }
 
-        {
-            RECT ar = ActivateRect();
-            float hv = g_hv[H_ACTIVATE];
-            float pr = (g_down == H_ACTIVATE && g_hit == H_ACTIVATE) ? 1.f : 0.f;
-            float ax = (float)ar.left + pr * 2.f, ay = (float)ar.top + pr * 1.5f;
-            float aw = (float)(ar.right - ar.left) - pr * 4.f, ah = (float)(ar.bottom - ar.top) - pr * 3.f;
-            bool ready = !g_inputKey.empty();
-            GraphicsPath ap;
-            RoundRectPath(ap, ax, ay, aw, ah, 12.f);
-            if (ready) {
-                Glow(g, ax, ay, aw, ah, 12.f, Color(255, 190, 100, 255), hv);
-                Color l1 = LerpC(Color(255, 118, 52, 214), Color(255, 150, 82, 244), hv);
-                Color l2 = LerpC(Color(255, 172, 80, 248), Color(255, 214, 118, 255), hv);
-                LinearGradientBrush ab(RectF(ax, ay, aw, ah), l1, l2, LinearGradientModeForwardDiagonal);
-                g.FillPath(&ab, &ap);
-                Pen led(Color(70, 255, 255, 255), 1.f);
-                g.DrawPath(&led, &ap);
-            }
-            else {
-                SolidBrush ab(Color(255, 34, 26, 54));
-                g.FillPath(&ab, &ap);
-            }
-            Txt(g, L"АКТИВИРОВАТЬ", g_fSmall, RectF(ax, ay, aw, ah), ready ? white : Color(255, 105, 88, 140));
+        float botY = barY + 6.f + 10.f;
+        wchar_t tb1[64];
+        swprintf_s(tb1, L"Трафик %.1f ГБ, безлимит", g_trafficShown);
+        if (g_acc.periodStart > 0) {
+            int left = (int)ceilf((1.f - PeriodFrac()) * 30.f);
+            std::wstring rs = L"Сброс через " + std::to_wstring(left) + L" дн.";
+            Font* rf = GetFont(13.f, false);
+            float rw = TextW(g, rs, rf);
+            TxtEll(g, tb1, GetFont(13.f, false), RectF(x, botY, std::max(20.f, w - rw - 12.f), LineH(13.f)), K_INK);
+            Txt(g, rs.c_str(), rf, RectF(x + w - rw - 2.f, botY, rw + 2.f, LineH(13.f)), subC, StringAlignmentFar);
+        } else {
+            Txt(g, tb1, GetFont(13.f, false), RectF(x, botY, w, LineH(13.f)), K_INK, StringAlignmentNear);
         }
+    }
+    (void)id;
+}
 
-        if (g_keyMsgT > 0.f) {
-            float a = Clamp01(g_keyMsgT);
-            Color mc = g_keyMsgOk ? Color(255, 130, 240, 170) : Color(255, 255, 110, 130);
-            Txt(g, g_keyMsg.c_str(), g_fSmall, RectF(0.f, 568.f, (REAL)W, 20.f), WithA(mc, a));
+static void PaintAuth(Graphics& g) {
+    ScreenUi s; ComputeUi(s);
+    bool reg = (g_screen == SCR_REGISTER);
+
+    Txt(g, L"NullVPN", GetFont(40.f, true), s.authTitle, K_INK, StringAlignmentNear);
+    Txt(g, reg ? L"Создайте аккаунт" : L"Войдите, чтобы подключиться", GetFont(16.f, false), s.authSub, K_MUTED, StringAlignmentNear);
+
+    float shakeX = sinf(g_shake * 28.f) * 6.f * g_shake;
+    GraphicsState gs = g.Save();
+    g.TranslateTransform(shakeX, 0.f);
+    FieldDraw(g, s.userField, g_inputUser, g_inputUser, L"Логин", g_inputFocusUser);
+    FieldDraw(g, s.passField, g_inputPass, std::wstring(g_inputPass.length(), L'\x2022'), L"Пароль", !g_inputFocusUser);
+    if (s.hasAuthErr) {
+        TxtEll(g, g_loginError.c_str(), GetFont(14.f, false), s.authErr, K_RED);
+    }
+    g.Restore(gs);
+
+    std::wstring lbl = g_authBusy ? L"Подождите…" : (reg ? L"Создать аккаунт" : L"Войти");
+    BtnDraw(g, H_LOGIN, s.authBtn, lbl);
+    BtnDraw(g, H_SWITCH, s.switchBtn, reg ? L"У меня есть аккаунт" : L"Зарегистрироваться", false);
+}
+
+static void PaintMain(Graphics& g) {
+    ScreenUi s; ComputeUi(s);
+    bool on = (g_state == ST_ON);
+
+    float acx = s.avatar.X + 24.f, acy = s.avatar.Y + 24.f;
+    SolidBrush ab(K_CARD);
+    g.FillEllipse(&ab, acx - 24.f, acy - 24.f, 48.f, 48.f);
+    if (g_avatarBitmap) {
+        DrawAvatar(g, acx, acy, 24.f);
+    } else {
+        WCHAR ini[2] = { g_acc.user.empty() ? L'?' : (WCHAR)towupper(g_acc.user[0]), 0 };
+        Txt(g, ini, GetFont(20.f, true), s.avatar, K_INK);
+    }
+
+    TxtEll(g, g_acc.user.c_str(), GetFont(16.f, true), s.userText, K_INK);
+    std::wstring subLine = IsPremium() ? (L"Подписка: " + std::to_wstring(DaysLeftSub()) + L" дн.") : L"Нет подписки";
+    TxtEll(g, subLine.c_str(), GetFont(13.f, false), s.subText, K_MUTED);
+
+    Txt(g, L"⚙", GetFont(24.f, false, true), s.gear, LerpC(K_MUTED, K_INK, g_hv[H_SETTINGS]));
+
+    Color c = g_heroColor;
+    GraphicsPath hp;
+    RoundRectPath(hp, s.hero.X, s.hero.Y, s.hero.Width, s.hero.Height, 32.f);
+    LinearGradientBrush hb(RectF(s.hero.X, s.hero.Y, s.hero.Width, s.hero.Height), WithA(c, 0.22f), K_CARD, LinearGradientModeVertical);
+    g.FillPath(&hb, &hp);
+    Pen hpen(WithA(c, 0.35f), 1.f);
+    g.DrawPath(&hpen, &hp);
+
+    float sx = s.heroShield.X, sy = s.heroShield.Y, sw = s.heroShield.Width, sh = s.heroShield.Height;
+    GraphicsPath shield;
+    shield.AddLine(sx + sw * 0.5f, sy, sx + sw, sy + sh * 0.17f);
+    shield.AddLine(sx + sw, sy + sh * 0.17f, sx + sw, sy + sh * 0.5f);
+    shield.AddBezier(PointF(sx + sw, sy + sh * 0.5f), PointF(sx + sw, sy + sh * 0.76f),
+        PointF(sx + sw * 0.76f, sy + sh * 0.92f), PointF(sx + sw * 0.5f, sy + sh));
+    shield.AddBezier(PointF(sx + sw * 0.5f, sy + sh), PointF(sx + sw * 0.24f, sy + sh * 0.92f),
+        PointF(sx, sy + sh * 0.76f), PointF(sx, sy + sh * 0.5f));
+    shield.AddLine(sx, sy + sh * 0.5f, sx, sy + sh * 0.17f);
+    shield.CloseFigure();
+
+    LinearGradientBrush sb(RectF(sx, sy, sw, sh), c, WithA(c, 0.45f), LinearGradientModeVertical);
+    g.FillPath(&sb, &shield);
+
+    Pen mark(K_BG, 7.f);
+    mark.SetStartCap(LineCapRound);
+    mark.SetEndCap(LineCapRound);
+    mark.SetLineJoin(LineJoinRound);
+    if (on) {
+        PointF chk[3] = { PointF(sx + sw * 0.29f, sy + sh * 0.49f), PointF(sx + sw * 0.44f, sy + sh * 0.63f), PointF(sx + sw * 0.72f, sy + sh * 0.36f) };
+        g.DrawLines(&mark, chk, 3);
+    } else {
+        g.DrawLine(&mark, sx + sw * 0.5f, sy + sh * 0.29f, sx + sw * 0.5f, sy + sh * 0.55f);
+        SolidBrush dot(K_BG);
+        float dr = 7.f * 0.6f;
+        g.FillEllipse(&dot, sx + sw * 0.5f - dr, sy + sh * 0.69f - dr, dr * 2.f, dr * 2.f);
+    }
+
+    const wchar_t* stTitle = on ? L"Вы защищены" : (g_state == ST_CONNECTING ? L"Подключаемся…" : L"Не защищено");
+    Txt(g, stTitle, GetFont(26.f, true), s.heroStatus, K_INK);
+
+    if (on) {
+        long long sec = (long long)((GetTickCount64() - g_connectedAt) / 1000ULL);
+        wchar_t tb[32];
+        swprintf_s(tb, L"%02d:%02d:%02d", (int)(sec / 3600), (int)(sec / 60 % 60), (int)(sec % 60));
+        Txt(g, tb, GetFont(14.f, false), s.heroSub, K_MUTED);
+    } else {
+        Txt(g, L"Ваш трафик идёт напрямую", GetFont(14.f, false), s.heroSub, K_MUTED);
+    }
+
+    const wchar_t* btnLbl = on ? L"Отключить" : (g_state == ST_CONNECTING ? L"Подождите…" : L"Подключить");
+    BtnDraw(g, H_CONNECT, s.connectBtn, btnLbl, true, on ? K_DISC1 : K_VIOLET, on ? K_DISC2 : K_BLUE);
+
+    SubCardDraw(g, s.mainSubCard, true, H_SUBCARD);
+
+    if (s.statsVisible) {
+        PanelBg(g, s.stats);
+        float colW = (s.stats.Width - 36.f) / 3.f;
+        const wchar_t* names[3] = { L"Загрузка", L"Отдача", L"Пинг" };
+        wchar_t v0[32], v1[32], v2[32];
+        swprintf_s(v0, L"%.1f МБ/с", g_downSpeed / 1048576.f);
+        swprintf_s(v1, L"%.1f МБ/с", g_upSpeed / 1048576.f);
+        if (g_ping > 0) swprintf_s(v2, L"%d мс", g_ping); else wcscpy_s(v2, L"—");
+        const wchar_t* vals[3] = { v0, v1, v2 };
+        float y0 = s.stats.Y + 18.f;
+        for (int i = 0; i < 3; i++) {
+            float x = s.stats.X + 18.f + i * colW;
+            TxtEll(g, names[i], GetFont(12.f, false), RectF(x, y0, colW - 6.f, LineH(12.f)), K_MUTED);
+            TxtEll(g, vals[i], GetFont(17.f, true), RectF(x, y0 + LineH(12.f), colW - 6.f, LineH(17.f)), K_INK);
+        }
+        if (g_pings.size() > 1) {
+            float mx = 1.f;
+            for (int v : g_pings) mx = std::max(mx, (float)v);
+            size_t n = g_pings.size();
+            std::vector<PointF> pts(n);
+            for (size_t i = 0; i < n; i++) {
+                float x = s.statsGraph.X + s.statsGraph.Width * (float)i / (float)(n - 1);
+                float y = s.statsGraph.Y + s.statsGraph.Height * (1.f - (g_pings[i] / mx) * 0.9f);
+                pts[i] = PointF(x, y);
+            }
+            Pen pp(K_MINT, 2.f);
+            pp.SetLineJoin(LineJoinRound);
+            g.DrawLines(&pp, pts.data(), (INT)n);
         }
     }
 }
 
-static void PaintMenu(Graphics& g) {
-    float ma = g_menuAnim;
-    RECT pr = MenuPanelRect();
-    float mpx = (float)pr.left, mpy = (float)pr.top;
-    float mpw = (float)(pr.right - pr.left), mph = (float)(pr.bottom - pr.top);
+static void PaintSub(Graphics& g) {
+    ScreenUi s; ComputeUi(s);
+    HeaderDraw(g, L"Подписка", s.subBack);
+    SubCardDraw(g, s.subCard, false, H_NONE);
 
-    GraphicsState gs = g.Save();
-    float pivX = mpx + mpw, pivY = mpy;
-    g.TranslateTransform(pivX, pivY - (1.f - ma) * 6.f);
-    float sc = 0.92f + 0.08f * ma;
-    g.ScaleTransform(sc, sc);
-    g.TranslateTransform(-pivX, -pivY);
+    Txt(g, L"Выберите тариф", GetFont(18.f, true), RectF(s.planTitle.X, s.planTitle.Y + 8.f, s.planTitle.Width, s.planTitle.Height - 8.f), K_INK, StringAlignmentNear);
 
-    GraphicsPath mpp;
-    RoundRectPath(mpp, mpx, mpy, mpw, mph, 14.f);
-    LinearGradientBrush mpb(RectF(mpx, mpy, mpw, mph), Color((BYTE)(ma * 250.f), 24, 24, 28), Color((BYTE)(ma * 250.f), 12, 12, 16), LinearGradientModeVertical);
-    g.FillPath(&mpb, &mpp);
-    Pen mpd(Color((BYTE)(ma * 255.f), 70, 70, 78), 1.f);
-    g.DrawPath(&mpd, &mpp);
-
-    {
-        RECT ir = MenuItemRect(0);
-        float ix = (float)ir.left, iy = (float)ir.top;
-        float iw = (float)(ir.right - ir.left), ih = (float)(ir.bottom - ir.top);
-        float hv = g_hv[H_MENU_SUB];
-        if (hv > 0.02f) {
-            GraphicsPath hp;
-            RoundRectPath(hp, ix, iy, iw, ih, 10.f);
-            SolidBrush hb(Color((BYTE)(ma * 45.f * hv), 210, 210, 220));
-            g.FillPath(&hb, &hp);
+    for (int i = 0; i < 3; i++) {
+        RectF r = s.planRows[i];
+        bool sel = (g_selPlan == i);
+        GraphicsPath p;
+        RoundRectPath(p, r.X, r.Y, r.Width, r.Height, 20.f);
+        if (sel) {
+            LinearGradientBrush b(RectF(r.X, r.Y, r.Width, r.Height), WithA(K_VIOLET, 0.35f), WithA(K_BLUE, 0.18f), LinearGradientModeHorizontal);
+            g.FillPath(&b, &p);
+        } else {
+            SolidBrush b(LerpC(K_CARD, Color(255, 32, 40, 62), g_hv[H_PLAN0 + i] * 0.5f));
+            g.FillPath(&b, &p);
         }
-        Color icc = Color((BYTE)(ma * 255.f), 210, 210, 220);
-        Color tcl = LerpC(Color((BYTE)(ma * 200.f), 200, 200, 210), Color((BYTE)(ma * 255.f), 255, 255, 255), hv);
-        float nudge = hv * 2.f;
-        IconCrown(g, ix + 24.f + nudge, iy + ih / 2.f, icc);
-        Txt(g, L"Подписка", g_fBar, RectF(ix + 46.f + nudge, iy, iw - 52.f, ih), tcl, StringAlignmentNear);
+        Pen pen(sel ? K_VIOLET : Color(18, 255, 255, 255), sel ? 2.f : 1.f);
+        g.DrawPath(&pen, &p);
+
+        float x = r.X + 18.f, y = r.Y + 18.f, w = r.Width - 36.f;
+        const Plan& pl = PLANS[i];
+        std::wstring mt = std::to_wstring(pl.months) + L" мес.";
+        Font* mf = GetFont(18.f, true);
+        Txt(g, mt.c_str(), mf, RectF(x, y, w, LineH(18.f)), K_INK, StringAlignmentNear);
+
+        int pct = 100 - pl.price * 100 / (BASE_PRICE * pl.months);
+        std::wstring pt = L"−" + std::to_wstring(pct) + L"%";
+        Font* pf = GetFont(12.f, true);
+        float ptw = TextW(g, pt, pf);
+        float ph = LineH(12.f) + 4.f, pw = ptw + 16.f;
+        float px = x + TextW(g, mt, mf) + 10.f;
+        float py = y + (LineH(18.f) - ph) * 0.5f;
+        GraphicsPath pp;
+        RoundRectPath(pp, px, py, pw, ph, ph * 0.5f);
+        SolidBrush pb(K_MINT);
+        g.FillPath(&pb, &pp);
+        Txt(g, pt.c_str(), pf, RectF(px, py, pw, ph), K_BG);
+
+        std::wstring per = std::to_wstring(pl.price / pl.months) + L" ₽ в месяц";
+        Txt(g, per.c_str(), GetFont(13.f, false), RectF(x, y + LineH(18.f), w - 100.f, LineH(13.f)), K_MUTED, StringAlignmentNear);
+
+        std::wstring price = std::to_wstring(pl.price) + L" ₽";
+        Txt(g, price.c_str(), GetFont(22.f, true), RectF(x, r.Y, w, r.Height), K_INK, StringAlignmentFar);
     }
+
+    BtnDraw(g, H_BUY, s.buyBtn, L"Купить за " + std::to_wstring(PLANS[g_selPlan].price) + L" ₽");
+    Txt(g, L"Или введите ключ активации", GetFont(14.f, false), s.keyHint, K_MUTED, StringAlignmentNear);
+
+    float shakeX = sinf(g_keyShake * 28.f) * 6.f * g_keyShake;
+    GraphicsState gs = g.Save();
+    g.TranslateTransform(shakeX, 0.f);
+    FieldDraw(g, s.keyField, g_inputKey, KeyDisplay(g_inputKey), L"XXXXX-XXXXX-XXXXX-XXXXX", g_keyFocus, (int)g_inputKey.size());
     g.Restore(gs);
+
+    BtnDraw(g, H_ACTIVATE, s.activateBtn, L"Активировать ключ", false);
+    if (s.hasKeyMsg) {
+        TxtEll(g, g_keyMsg.c_str(), GetFont(14.f, false), s.keyMsg, g_keyMsgOk ? K_MINT : K_RED);
+    }
+}
+
+static void PaintSettings(Graphics& g) {
+    ScreenUi s; ComputeUi(s);
+    HeaderDraw(g, L"Настройки", s.setBack);
+    LineDraw(g, L"Снег", g_snowEnabled ? L"Включён" : L"Выключен", g_snowEnabled ? L"●" : L"○", s.snowLine, H_SNOW);
+    BtnDraw(g, H_LOGOUT, s.logoutBtn, g_confirmLogout ? L"Да, выйти из аккаунта" : L"Выйти", false);
+    if (s.stayVisible) BtnDraw(g, H_STAY, s.stayBtn, L"Остаться", false);
+}
+
+static void PaintScrollBar(Graphics& g, const ScreenUi& s) {
+    float ms = MaxScroll(s);
+    if (ms <= 0.5f) return;
+    float viewH = (float)(H - TITLE_H);
+    float th = std::max(32.f, viewH * viewH / s.contentH);
+    float ty = (float)TITLE_H + (viewH - th) * (g_scroll / ms);
+    GraphicsPath p;
+    RoundRectPath(p, (float)W - 6.f, ty, 3.f, th, 1.5f);
+    SolidBrush b(Color(90, 138, 147, 173));
+    g.FillPath(&b, &p);
+}
+
+static void PaintErrorToast(Graphics& g) {
+    if (!g_errMsg || GetTickCount64() >= g_errUntil || !*g_errMsg) return;
+    Font* f = GetFont(14.f, false);
+    std::wstring msg = g_errMsg;
+    float tw = TextW(g, msg, f);
+    float bw = std::min((float)W - 40.f, tw + 36.f);
+    float bh = 46.f, bx = ((float)W - bw) * 0.5f, by = (float)H - 18.f - bh;
+    GraphicsPath p;
+    RoundRectPath(p, bx, by, bw, bh, 16.f);
+    SolidBrush b(Color(245, 26, 32, 51));
+    g.FillPath(&b, &p);
+    Pen pen(Color(120, 255, 122, 133), 1.f);
+    g.DrawPath(&pen, &p);
+    TxtEll(g, msg.c_str(), f, RectF(bx + 14.f, by, bw - 28.f, bh), K_INK, StringAlignmentCenter);
 }
 
 static void Paint(HDC mem) {
@@ -2508,21 +2153,32 @@ static void Paint(HDC mem) {
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
 
     PaintBackground(g);
-    PaintTitleBar(g);
 
-    switch (g_screen) {
-    case SCR_LOGIN:
-    case SCR_REGISTER: PaintAuth(g); break;
-    case SCR_MAIN:     PaintMain(g); break;
-    case SCR_SUB:      PaintSub(g);  break;
-    case SCR_SETTINGS: PaintSettings(g); break;
+    ScreenUi su; ComputeUi(su);
+    float ms = MaxScroll(su);
+    g_scroll = std::max(0.f, std::min(ms, g_scroll));
+
+    {
+        GraphicsState gs = g.Save();
+        g.SetClip(RectF(0.f, (REAL)TITLE_H, (REAL)W, (REAL)(H - TITLE_H)));
+        g.TranslateTransform(0.f, (REAL)TITLE_H - g_scroll);
+        switch (g_screen) {
+        case SCR_LOGIN:
+        case SCR_REGISTER: PaintAuth(g); break;
+        case SCR_MAIN:     PaintMain(g); break;
+        case SCR_SUB:      PaintSub(g);  break;
+        case SCR_SETTINGS: PaintSettings(g); break;
+        }
+        g.Restore(gs);
     }
 
-    if (g_screen == SCR_MAIN && g_menuAnim > 0.01f) PaintMenu(g);
+    PaintTitleBar(g);
+    PaintScrollBar(g, su);
+    PaintErrorToast(g);
 
     GraphicsPath wp;
     RoundRectPath(wp, 0.5f, 0.5f, W - 1.f, H - 1.f, 20.f);
-    Pen wpn(Color(255, 44, 30, 68), 1.f);
+    Pen wpn(Color(255, 38, 46, 72), 1.f);
     g.DrawPath(&wpn, &wp);
 }
 
@@ -2543,14 +2199,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_hWnd = hwnd;
         g_ff = new FontFamily(L"Segoe UI");
         if (!g_ff->IsAvailable()) { delete g_ff; g_ff = new FontFamily(L"Arial"); }
-        g_fBrand = new Font(g_ff, 32.f, FontStyleBold, UnitPixel);
-        g_fBtn = new Font(g_ff, 18.f, FontStyleBold, UnitPixel);
-        g_fStatus = new Font(g_ff, 14.f, FontStyleBold, UnitPixel);
-        g_fTimer = new Font(g_ff, 26.f, FontStyleBold, UnitPixel);
-        g_fSmall = new Font(g_ff, 11.f, FontStyleBold, UnitPixel);
-        g_fBar = new Font(g_ff, 14.f, FontStyleBold, UnitPixel);
-        g_fPing = new Font(g_ff, 24.f, FontStyleBold, UnitPixel);
-        g_fInput = new Font(g_ff, 16.f, FontStyleRegular, UnitPixel);
+        g_ffSemi = new FontFamily(L"Segoe UI Semibold");
+        if (!g_ffSemi->IsAvailable()) { delete g_ffSemi; g_ffSemi = nullptr; }
+        g_ffSym = new FontFamily(L"Segoe UI Symbol");
+        if (!g_ffSym->IsAvailable()) { delete g_ffSym; g_ffSym = new FontFamily(L"Segoe UI"); }
 
         g_icoBig = MakeIcon(64);
         g_icoSmall = MakeIcon(32);
@@ -2560,7 +2212,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_lastSave = g_lastTick;
         g_priceShown = (float)PLANS[1].price;
         SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
-        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, W + 1, H + 1, 40, 40), TRUE);
+        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, W + 1, H + 1, 20, 20), TRUE);
         SetTimer(hwnd, 1, 16, nullptr);
 
         g_snowEnabled = LoadSnow();
@@ -2594,8 +2246,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_CHAR: {
         if (wParam == VK_ESCAPE) {
-            if (g_menuOpen) g_menuOpen = false;
-            else if (g_screen == SCR_SUB || g_screen == SCR_SETTINGS) GoTo(SCR_MAIN);
+            if (g_screen == SCR_SUB || g_screen == SCR_SETTINGS) GoTo(SCR_MAIN);
             break;
         }
         if (g_screen == SCR_LOGIN || g_screen == SCR_REGISTER) {
@@ -2625,7 +2276,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hwnd, &pt);
         Hit h = HitTest(pt);
-        if (h == H_CLOSE || h == H_MIN || h == H_CHIP) return HTCLIENT;
+        if (h == H_CLOSE || h == H_MIN) return HTCLIENT;
         if (pt.y >= 0 && pt.y < TITLE_H) return HTCAPTION;
         return HTCLIENT;
     }
@@ -2640,8 +2291,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_MOUSEMOVE: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        if (g_dragScroll) {
+            ScreenUi su; ComputeUi(su);
+            float ms = MaxScroll(su);
+            float viewH = (float)(H - TITLE_H);
+            float th = std::max(32.f, viewH * viewH / su.contentH);
+            float track = viewH - th;
+            if (track > 1.f && ms > 0.f) {
+                float rel = ((float)pt.y - (float)TITLE_H - th * 0.5f) / track;
+                g_scroll = std::max(0.f, std::min(ms, rel * ms));
+            }
+            return 0;
+        }
         UpdateHover(hwnd, pt);
         break;
+    }
+
+    case WM_MOUSEWHEEL: {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        ScreenToClient(hwnd, &pt);
+        if (pt.y >= TITLE_H) {
+            ScreenUi su; ComputeUi(su);
+            float ms = MaxScroll(su);
+            int d = GET_WHEEL_DELTA_WPARAM(wParam);
+            g_scroll = std::max(0.f, std::min(ms, g_scroll - (d / 120.f) * 90.f));
+        }
+        return 0;
     }
 
     case WM_NCMOUSEMOVE:
@@ -2658,11 +2333,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         UpdateHover(hwnd, pt);
 
-        if (g_menuOpen && g_hit != H_CHIP && g_hit != H_MENU_SUB && g_hit != H_MENU_OUT) { g_menuOpen = false; break; }
+        if (ScrollbarHit(pt)) {
+            g_dragScroll = true;
+            SetCapture(hwnd);
+            ScreenUi su; ComputeUi(su);
+            float ms = MaxScroll(su);
+            float viewH = (float)(H - TITLE_H);
+            float th = std::max(32.f, viewH * viewH / su.contentH);
+            float track = viewH - th;
+            if (track > 1.f && ms > 0.f) {
+                float rel = ((float)pt.y - (float)TITLE_H - th * 0.5f) / track;
+                g_scroll = std::max(0.f, std::min(ms, rel * ms));
+            }
+            break;
+        }
 
         if (g_hit == H_FIELD_USER) { g_inputFocusUser = true; break; }
         if (g_hit == H_FIELD_PASS) { g_inputFocusUser = false; break; }
         if (g_hit == H_FIELD_KEY) { g_keyFocus = true; break; }
+        if (g_screen == SCR_SUB) g_keyFocus = false;
 
         g_down = g_hit;
         if (g_down != H_NONE) SetCapture(hwnd);
@@ -2672,6 +2361,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONUP: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         UpdateHover(hwnd, pt);
+        if (g_dragScroll) {
+            g_dragScroll = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            break;
+        }
         if (GetCapture() == hwnd) ReleaseCapture();
         Hit pressed = g_down;
         g_down = H_NONE;
@@ -2694,6 +2388,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         else {
             g_state = ST_OFF;
             ShowError((int)wParam);
+            RefreshMe();
         }
         g_busy = false;
         break;
@@ -2714,7 +2409,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_ACTIVATE:
-        if (LOWORD(wParam) == WA_INACTIVE) g_menuOpen = false;
         return DefWindowProcW(hwnd, msg, wParam, lParam);
 
     case WM_CLOSE:
@@ -2749,8 +2443,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_state == ST_ON) SampleTraffic(GetTickCount64());
         SaveCurrent();
         ShutdownVpn();
-        delete g_fBrand; delete g_fBtn; delete g_fStatus; delete g_fTimer;
-        delete g_fSmall; delete g_fBar; delete g_fPing; delete g_fInput;
+        for (auto& kv : g_fonts) delete kv.second;
+        g_fonts.clear();
+        delete g_ffSemi;
+        delete g_ffSym;
         delete g_ff;
         g_ff = nullptr;
         delete g_avatarBitmap;
@@ -2797,19 +2493,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     GdiplusStartupInput gsi;
     GdiplusStartup(&g_gdipToken, &gsi, nullptr);
 
-    WNDCLASSW wc = {};
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"GloamVpnClass";
     wc.hbrBackground = nullptr;
-    RegisterClassW(&wc);
+    HICON appIcoBig = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 64, 64, LR_DEFAULTCOLOR);
+    HICON appIcoSmall = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIcon = appIcoBig ? appIcoBig : MakeIcon(64);
+    wc.hIconSm = appIcoSmall ? appIcoSmall : MakeIcon(32);
+    RegisterClassExW(&wc);
 
     int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
     HWND hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_APPWINDOW, L"GloamVpnClass", L"GLOAM VPN",
+        WS_EX_LAYERED | WS_EX_APPWINDOW, L"GloamVpnClass", L"Gloam VPN",
         WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         sx, sy, W, H,
         nullptr, nullptr, hInst, nullptr);
