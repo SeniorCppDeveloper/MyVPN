@@ -29,6 +29,7 @@ using std::max;
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <functional>
+#include <mutex>
 
 #ifdef _MSC_VER
 #pragma comment(lib, "gdiplus.lib")
@@ -222,6 +223,8 @@ static bool g_authBusy = false, g_keyBusy = false, g_refreshing = false;
 
 static void ForceLogout(const std::wstring& msg);
 static void KeyResult(bool ok, const std::wstring& msg);
+static bool IsElevated();
+static ULONG GetAdapterIndex(const wchar_t* name);
 
 static void SaveCurrent() {}   
 
@@ -725,8 +728,11 @@ static void ShowError(int code) {
     case 2:  g_errMsg = L"Failed to write config"; break;
     case 3:  g_errMsg = L"VPN process start failed"; break;
     case 5:  g_errMsg = L"Server not responding"; break;
+    case 6:  g_errMsg = L"Failed to configure routes"; break;
     case 7:  g_errMsg = L"Subscription expired"; break;
     case 8:  g_errMsg = g_errText.c_str(); break;
+    case 9:  g_errMsg = L"Run as administrator"; break;
+    case 10: g_errMsg = L"No network gateway found"; break;
     default: g_errMsg = L"Connection error"; break;
     }
     g_errUntil = GetTickCount64() + 7000;
@@ -745,27 +751,87 @@ static void KillProc(HANDLE& h) {
     h = nullptr;
 }
 
+static std::mutex g_routeMutex;
+static std::vector<MIB_IPFORWARD_ROW2> g_tunRoutes;
+static std::vector<MIB_IPFORWARD_ROW2> g_bypassRoutes;
+
+static bool SamePrefix(const IP_ADDRESS_PREFIX& a, const IP_ADDRESS_PREFIX& b) {
+    if (a.PrefixLength != b.PrefixLength || a.Prefix.si_family != b.Prefix.si_family) return false;
+    if (a.Prefix.si_family == AF_INET) return a.Prefix.Ipv4.sin_addr.s_addr == b.Prefix.Ipv4.sin_addr.s_addr;
+    if (a.Prefix.si_family == AF_INET6) return memcmp(&a.Prefix.Ipv6.sin6_addr, &b.Prefix.Ipv6.sin6_addr, 16) == 0;
+    return false;
+}
+
+static void RemoveTrackedList(const std::vector<MIB_IPFORWARD_ROW2>& tracked, ADDRESS_FAMILY fam) {
+    if (tracked.empty()) return;
+    PMIB_IPFORWARD_TABLE2 t = nullptr;
+    if (GetIpForwardTable2(fam, &t) != NO_ERROR || !t) return;
+    for (ULONG i = 0; i < t->NumEntries; i++) {
+        for (const auto& tr : tracked) {
+            if (t->Table[i].InterfaceIndex == tr.InterfaceIndex &&
+                SamePrefix(t->Table[i].DestinationPrefix, tr.DestinationPrefix)) {
+                DeleteIpForwardEntry2(&t->Table[i]);
+                break;
+            }
+        }
+    }
+    FreeMibTable(t);
+}
+
+static void RemoveTunnelRoutes() {
+    std::lock_guard<std::mutex> lk(g_routeMutex);
+    RemoveTrackedList(g_tunRoutes, AF_INET);
+    RemoveTrackedList(g_tunRoutes, AF_INET6);
+    g_tunRoutes.clear();
+    RemoveTrackedList(g_bypassRoutes, AF_INET);
+    g_bypassRoutes.clear();
+}
+
+static void ResetTunnelDns();
+
 static void StopTunnel() {
+    RemoveTunnelRoutes();
+    if (GetAdapterIndex(TUNNEL_NAME)) ResetTunnelDns();
     KillProc(g_hevProc);
     KillProc(g_xrayProc);
 }
 
-static int PingOnce(const std::string& ip, DWORD timeoutMs) {
-    in_addr addr;
-    if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) inet_pton(AF_INET, "1.1.1.1", &addr);
-    HANDLE h = IcmpCreateFile();
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    char data[32] = {};
-    char reply[sizeof(ICMP_ECHO_REPLY) + sizeof(data) + 64];
-    DWORD n = IcmpSendEcho(h, addr.S_un.S_addr, data, sizeof(data), nullptr, reply, sizeof(reply), timeoutMs);
-    int rtt = -1;
-    if (n > 0) {
-        ICMP_ECHO_REPLY* r = (ICMP_ECHO_REPLY*)reply;
-        if (r->Status == IP_SUCCESS) rtt = (int)r->RoundTripTime;
-        if (rtt == 0) rtt = 1;
+static int TcpPingOnce(const std::string& ip, int port, DWORD timeoutMs) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((u_short)port);
+    inet_pton(AF_INET, ip.c_str(), &a.sin_addr);
+
+    ULONGLONG t0 = GetTickCount64();
+    int rc = connect(s, (sockaddr*)&a, sizeof(a));
+    if (rc != 0) {
+        int we = WSAGetLastError();
+        if (we != WSAEWOULDBLOCK && we != WSAEINPROGRESS && we != WSAEALREADY) {
+            closesocket(s);
+            return -1;
+        }
+        fd_set wf, ef;
+        FD_ZERO(&wf); FD_SET(s, &wf);
+        FD_ZERO(&ef); FD_SET(s, &ef);
+        timeval tv;
+        tv.tv_sec = (long)(timeoutMs / 1000);
+        tv.tv_usec = (long)((timeoutMs % 1000) * 1000);
+        rc = select(0, nullptr, &wf, &ef, &tv);
+        if (rc <= 0) { closesocket(s); return -1; }
+        int soerr = 0;
+        int slen = sizeof(soerr);
+        if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soerr, &slen) != 0 || soerr != 0) {
+            closesocket(s);
+            return -1;
+        }
     }
-    IcmpCloseHandle(h);
-    return rtt;
+    int rtt = (int)(GetTickCount64() - t0);
+    closesocket(s);
+    return rtt > 0 ? rtt : 1;
 }
 
 static void StartPing() {
@@ -773,10 +839,10 @@ static void StartPing() {
     g_pingThread = std::thread([] {
         WSADATA wsa = {}; WSAStartup(MAKEWORD(2, 2), &wsa);
         while (g_pingRun) {
-            int r = PingOnce(g_pingIp, 900);
+            int r = TcpPingOnce(g_pingIp, 443, 1200);
             if (!g_pingRun) break;
             PostMessageW(g_hWnd, WM_APP_PING, (WPARAM)r, 0);
-            for (int i = 0; i < 10 && g_pingRun; i++) Sleep(100);
+            for (int i = 0; i < 15 && g_pingRun; i++) Sleep(100);
         }
         WSACleanup();
     });
@@ -899,6 +965,252 @@ static bool ProcessAlive(HANDLE h) {
     return code == STILL_ACTIVE;
 }
 
+static ULONG GetAdapterIndex(const wchar_t* name) {
+    PMIB_IF_TABLE2 t = nullptr;
+    ULONG idx = 0;
+    if (GetIfTable2(&t) == NO_ERROR && t) {
+        for (ULONG i = 0; i < t->NumEntries; i++) {
+            if (_wcsicmp(t->Table[i].Alias, name) == 0 && t->Table[i].OperStatus == IfOperStatusUp) { idx = t->Table[i].InterfaceIndex; break; }
+        }
+        FreeMibTable(t);
+    }
+    return idx;
+}
+
+static ULONG WaitForAdapter(const wchar_t* name, int ms) {
+    for (int i = 0; i < ms / 250; i++) {
+        ULONG idx = GetAdapterIndex(name);
+        if (idx) return idx;
+        Sleep(250);
+    }
+    return GetAdapterIndex(name);
+}
+
+static bool FindDefaultGateway(ULONG& ifIndex, in_addr& gw) {
+    ULONG tunIdx = GetAdapterIndex(TUNNEL_NAME);
+    PMIB_IPFORWARD_TABLE2 t = nullptr;
+    if (GetIpForwardTable2(AF_INET, &t) != NO_ERROR || !t) return false;
+    bool found = false;
+    ULONG bestMetric = 0xffffffff;
+    for (ULONG i = 0; i < t->NumEntries; i++) {
+        const MIB_IPFORWARD_ROW2& r = t->Table[i];
+        if (r.DestinationPrefix.PrefixLength != 0 || r.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr != 0) continue;
+        if (r.InterfaceIndex == tunIdx) continue;
+        MIB_IPINTERFACE_ROW ir = {};
+        ir.Family = AF_INET;
+        ir.InterfaceIndex = r.InterfaceIndex;
+        ULONG im = 0;
+        if (GetIpInterfaceEntry(&ir) == NO_ERROR) im = ir.Metric;
+        ULONG total = r.Metric + im;
+        if (!found || total < bestMetric) {
+            found = true;
+            bestMetric = total;
+            ifIndex = r.InterfaceIndex;
+            gw = r.NextHop.Ipv4.sin_addr;
+        }
+    }
+    FreeMibTable(t);
+    return found;
+}
+
+static bool ApplyRoute(MIB_IPFORWARD_ROW2& row) {
+    DWORD rc = CreateIpForwardEntry2(&row);
+    if (rc == NO_ERROR) return true;
+    if (rc == ERROR_OBJECT_ALREADY_EXISTS || rc == ERROR_ALREADY_EXISTS) {
+        if (SetIpForwardEntry2(&row) == NO_ERROR) return true;
+        DeleteIpForwardEntry2(&row);
+        return CreateIpForwardEntry2(&row) == NO_ERROR;
+    }
+    return false;
+}
+
+static bool AddTrackedV4Route(const char* dst, int plen, const char* gw, ULONG ifIndex, bool bypass) {
+    MIB_IPFORWARD_ROW2 row;
+    InitializeIpForwardEntry(&row);
+    row.InterfaceIndex = ifIndex;
+    row.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+    row.DestinationPrefix.PrefixLength = (UCHAR)plen;
+    if (inet_pton(AF_INET, dst, &row.DestinationPrefix.Prefix.Ipv4.sin_addr) != 1) return false;
+    row.NextHop.Ipv4.sin_family = AF_INET;
+    if (inet_pton(AF_INET, gw, &row.NextHop.Ipv4.sin_addr) != 1) return false;
+    if (bypass) {
+        ULONG h = ntohl(row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr);
+        if (h == 0 || (h >> 24) == 127 || (h >> 24) >= 224) return true;
+    }
+    row.Metric = 1;
+    if (!ApplyRoute(row)) return false;
+    std::lock_guard<std::mutex> lk(g_routeMutex);
+    if (bypass) g_bypassRoutes.push_back(row);
+    else g_tunRoutes.push_back(row);
+    return true;
+}
+
+static void AddTrackedV6Route(const char* dst, int plen, const char* gw, ULONG ifIndex) {
+    MIB_IPFORWARD_ROW2 row;
+    InitializeIpForwardEntry(&row);
+    row.InterfaceIndex = ifIndex;
+    row.DestinationPrefix.Prefix.Ipv6.sin6_family = AF_INET6;
+    row.DestinationPrefix.PrefixLength = (UCHAR)plen;
+    if (inet_pton(AF_INET6, dst, &row.DestinationPrefix.Prefix.Ipv6.sin6_addr) != 1) return;
+    row.NextHop.Ipv6.sin6_family = AF_INET6;
+    if (inet_pton(AF_INET6, gw, &row.NextHop.Ipv6.sin6_addr) != 1) return;
+    row.Metric = 1;
+    if (!ApplyRoute(row)) return;
+    std::lock_guard<std::mutex> lk(g_routeMutex);
+    g_tunRoutes.push_back(row);
+}
+
+static bool RunHiddenTool(const std::wstring& exe, const std::wstring& args, DWORD timeoutMs) {
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    if (!CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    DWORD wr = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD code = 1;
+    if (wr == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hProcess);
+    return wr == WAIT_OBJECT_0 && code == 0;
+}
+
+static void SetInterfaceLowMetric(ULONG ifIndex) {
+    for (int fam = 0; fam < 2; fam++) {
+        MIB_IPINTERFACE_ROW ir = {};
+        ir.Family = fam == 0 ? AF_INET : AF_INET6;
+        ir.InterfaceIndex = ifIndex;
+        if (GetIpInterfaceEntry(&ir) == NO_ERROR) {
+            ir.UseAutomaticMetric = FALSE;
+            ir.Metric = 1;
+            SetIpInterfaceEntry(&ir);
+        }
+    }
+}
+
+static void SetTunnelDns() {
+    wchar_t sysdir[MAX_PATH] = {};
+    if (!GetSystemDirectoryW(sysdir, MAX_PATH)) return;
+    std::wstring netsh = std::wstring(sysdir) + L"\\netsh.exe";
+    std::wstring pre = L"interface ipv4 ";
+    std::wstring nm = L" name=\"" + std::wstring(TUNNEL_NAME) + L"\" ";
+    if (!RunHiddenTool(netsh, pre + L"set dns" + nm + L"static 1.1.1.1 validate=no", 8000)) {
+        RunHiddenTool(netsh, pre + L"set dns" + nm + L"static 1.1.1.1", 10000);
+    }
+    if (!RunHiddenTool(netsh, pre + L"add dns" + nm + L"8.8.8.8 index=2 validate=no", 8000)) {
+        RunHiddenTool(netsh, pre + L"add dns" + nm + L"8.8.8.8 index=2", 10000);
+    }
+    std::wstring pre6 = L"interface ipv6 ";
+    if (!RunHiddenTool(netsh, pre6 + L"set dns" + nm + L"static 2606:4700:4700::1111 validate=no", 8000)) {
+        RunHiddenTool(netsh, pre6 + L"set dns" + nm + L"static 2606:4700:4700::1111", 10000);
+    }
+    if (!RunHiddenTool(netsh, pre6 + L"add dns" + nm + L"2001:4860:4860::8888 index=2 validate=no", 8000)) {
+        RunHiddenTool(netsh, pre6 + L"add dns" + nm + L"2001:4860:4860::8888 index=2", 10000);
+    }
+}
+
+static void ResetTunnelDns() {
+    wchar_t sysdir[MAX_PATH] = {};
+    if (!GetSystemDirectoryW(sysdir, MAX_PATH)) return;
+    std::wstring netsh = std::wstring(sysdir) + L"\\netsh.exe";
+    std::wstring nm = L" name=\"" + std::wstring(TUNNEL_NAME) + L"\" dhcp";
+    RunHiddenTool(netsh, L"interface ipv4 set dns" + nm, 5000);
+    RunHiddenTool(netsh, L"interface ipv6 set dns" + nm, 5000);
+}
+
+static void CollectBypassIps(const std::string& cfg, std::vector<ULONG>& out) {
+    std::vector<std::string> hosts;
+    hosts.push_back(Utf8(API_HOST));
+    const std::string key = "\"address\"";
+    size_t pos = 0;
+    while ((pos = cfg.find(key, pos)) != std::string::npos) {
+        size_t colon = cfg.find(':', pos + key.size());
+        if (colon == std::string::npos) break;
+        size_t q1 = cfg.find('"', colon + 1);
+        if (q1 == std::string::npos) break;
+        size_t q2 = cfg.find('"', q1 + 1);
+        if (q2 == std::string::npos) break;
+        std::string val = cfg.substr(q1 + 1, q2 - q1 - 1);
+        if (!val.empty()) hosts.push_back(val);
+        pos = q2 + 1;
+    }
+    auto safeV4 = [](ULONG v) {
+        ULONG h = ntohl(v);
+        return h != 0 && (h >> 24) != 127 && (h >> 24) < 224;
+    };
+    for (auto& h : hosts) {
+        in_addr a = {};
+        if (inet_pton(AF_INET, h.c_str(), &a) == 1) { if (safeV4(a.s_addr)) out.push_back(a.s_addr); continue; }
+        addrinfo hints = {}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(h.c_str(), nullptr, &hints, &res) == 0 && res) {
+            for (addrinfo* p = res; p; p = p->ai_next) {
+                sockaddr_in* sa = (sockaddr_in*)p->ai_addr;
+                if (sa && safeV4(sa->sin_addr.s_addr)) out.push_back(sa->sin_addr.s_addr);
+            }
+            freeaddrinfo(res);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+static bool SetupTunnelRoutes(ULONG tunIfIndex, ULONG gwIfIndex, in_addr gwAddr, const std::vector<ULONG>& bypassIps) {
+    RemoveTunnelRoutes();
+    if (bypassIps.empty()) return false;
+    char gwStr[64] = "0.0.0.0";
+    inet_ntop(AF_INET, &gwAddr, gwStr, (socklen_t)sizeof(gwStr));
+
+    for (ULONG ip : bypassIps) {
+        in_addr a; a.s_addr = ip;
+        char dst[64] = {};
+        if (!inet_ntop(AF_INET, &a, dst, (socklen_t)sizeof(dst))) continue;
+        if (!AddTrackedV4Route(dst, 32, gwStr, gwIfIndex, true)) {
+            RemoveTunnelRoutes();
+            return false;
+        }
+    }
+
+    if (!AddTrackedV4Route("0.0.0.0", 1, "0.0.0.0", tunIfIndex, false) ||
+        !AddTrackedV4Route("128.0.0.0", 1, "0.0.0.0", tunIfIndex, false)) {
+        RemoveTunnelRoutes();
+        return false;
+    }
+
+    AddTrackedV6Route("::", 1, "::", tunIfIndex);
+    AddTrackedV6Route("8000::", 1, "::", tunIfIndex);
+
+    SetInterfaceLowMetric(tunIfIndex);
+    SetTunnelDns();
+
+    sockaddr_in d1 = {}, d2 = {}, ds = {};
+    d1.sin_family = AF_INET;
+    d1.sin_port = htons(443);
+    inet_pton(AF_INET, "1.1.1.1", &d1.sin_addr);
+    d2.sin_family = AF_INET;
+    d2.sin_port = htons(443);
+    inet_pton(AF_INET, "8.8.8.8", &d2.sin_addr);
+    ds.sin_family = AF_INET;
+    ds.sin_port = htons(443);
+    inet_pton(AF_INET, Utf8(API_HOST).c_str(), &ds.sin_addr);
+
+    ULONG best1 = 0, best2 = 0, bestS = 0;
+    bool checkOk = GetBestInterfaceEx((sockaddr*)&d1, &best1) == NO_ERROR &&
+                   GetBestInterfaceEx((sockaddr*)&d2, &best2) == NO_ERROR &&
+                   GetBestInterfaceEx((sockaddr*)&ds, &bestS) == NO_ERROR;
+    if (!checkOk || best1 != tunIfIndex || best2 != tunIfIndex || bestS == tunIfIndex) {
+        RemoveTunnelRoutes();
+        return false;
+    }
+    return true;
+}
+
 static void ConnectWorker() {
     int err = 0;
     bool authLost = false;
@@ -908,8 +1220,14 @@ static void ConnectWorker() {
     std::wstring xrayExe = dir + L"\\" + XRAY_PROC_NAME;
     std::wstring hevExe = dir + L"\\" + HEV_PROC_NAME;
     std::wstring wintun = dir + L"\\wintun.dll";
+    std::vector<ULONG> bypassIps;
 
-    if (!FileExists(xrayExe) || !FileExists(hevExe) || !FileExists(wintun)) {
+    WSADATA wsa = {};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    if (!IsElevated()) {
+        err = 9;
+    } else if (!FileExists(xrayExe) || !FileExists(hevExe) || !FileExists(wintun)) {
         err = 1;
     } else {
         std::string tok = g_token;
@@ -924,36 +1242,50 @@ static void ConnectWorker() {
             g_socksPort = DetectSocksPort(cfg, 10808);
             if (!WriteTextFile(g_xrayCfgPath, cfg)) err = 2;
             else if (!WriteTextFile(g_hevCfgPath, BuildHevConfig(g_socksPort))) err = 2;
+            else CollectBypassIps(cfg, bypassIps);
         }
     }
 
     if (err == 0) {
-        StopTunnel();
-        WSADATA wsa = {}; WSAStartup(MAKEWORD(2, 2), &wsa);
-
-        if (!StartHiddenProcess(xrayExe, L"run -c \"" + g_xrayCfgPath + L"\"", dir, g_xrayProc)) {
-            err = 3;
-        } else if (!WaitForPort(g_socksPort, 8000) || !ProcessAlive(g_xrayProc)) {
-            err = 3;
-            StopTunnel();
-        } else if (!StartHiddenProcess(hevExe, L"\"" + g_hevCfgPath + L"\"", dir, g_hevProc)) {
-            err = 3;
-            StopTunnel();
+        ULONG gwIfIndex = 0;
+        in_addr gwAddr = {};
+        if (!FindDefaultGateway(gwIfIndex, gwAddr)) {
+            err = 10;
         } else {
-            bool ok = false;
-            for (int i = 0; i < 12 && !ok; i++) {
-                ok = PingOnce("1.1.1.1", 1200) >= 0;
-                if (!ok) Sleep(400);
+            StopTunnel();
+            if (!StartHiddenProcess(xrayExe, L"run -c \"" + g_xrayCfgPath + L"\"", dir, g_xrayProc)) {
+                err = 3;
+            } else if (!WaitForPort(g_socksPort, 8000) || !ProcessAlive(g_xrayProc)) {
+                err = 3;
+                StopTunnel();
+            } else if (!StartHiddenProcess(hevExe, L"\"" + g_hevCfgPath + L"\"", dir, g_hevProc)) {
+                err = 3;
+                StopTunnel();
+            } else {
+                ULONG tunIfIndex = WaitForAdapter(TUNNEL_NAME, 15000);
+                if (!tunIfIndex || !ProcessAlive(g_hevProc)) {
+                    err = 5;
+                    StopTunnel();
+                } else if (!SetupTunnelRoutes(tunIfIndex, gwIfIndex, gwAddr, bypassIps)) {
+                    err = 6;
+                    StopTunnel();
+                } else {
+                    bool ok = false;
+                    for (int i = 0; i < 15 && !ok; i++) {
+                        if (!ProcessAlive(g_xrayProc) || !ProcessAlive(g_hevProc)) break;
+                        ok = TcpPingOnce("1.1.1.1", 443, 2000) >= 0;
+                        if (!ok) Sleep(400);
+                    }
+                    if (!ok || !ProcessAlive(g_xrayProc) || !ProcessAlive(g_hevProc)) {
+                        err = 5;
+                        StopTunnel();
+                    }
+                }
             }
-            if (!ok) {
-                
-                ok = ProcessAlive(g_xrayProc) && ProcessAlive(g_hevProc);
-            }
-            if (!ok) { err = 5; StopTunnel(); }
         }
-        WSACleanup();
     }
 
+    WSACleanup();
     PostMessageW(g_hWnd, WM_APP_CONNECTED, (WPARAM)err, 0);
     if (authLost) UiPost([] { ForceLogout(L"Session expired, sign in again"); });
     g_workers--;
